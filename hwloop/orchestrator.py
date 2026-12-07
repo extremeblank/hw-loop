@@ -1,0 +1,326 @@
+"""The loop. Roll back to GitHub, wake the agents, gate everything, push only perfection."""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from hwloop import config as cfgmod
+from hwloop import git_ops
+from hwloop.agent_runtime import run_agent
+from hwloop.findings import Finding, dedupe, feedback_text, render_report
+from hwloop.gates import all_findings, perfection, run_all_gates
+from hwloop.github_expert import push_after_perfect
+from hwloop.goal import check_goal
+from hwloop.journal import Chronicle
+from hwloop.repetition import RepetitionDetector
+
+# One pass per attempt: gather -> plan -> build -> repair -> verify.
+PIPELINE = ["scout", "architect", "implementer", "build_fixer", "sim_debugger", "verifier"]
+
+DEFAULT_TASK = (
+    "Make rtl/ddr4_ctrl.sv a correct controller for a single-rank 16 GiB DDR4-3200 (CL22) "
+    "module so that every gate passes: lint with zero warnings, the golden acceptance "
+    "testbench, synthesis with no latches, and the goal contract."
+)
+
+
+@dataclass
+class AttemptReport:
+    attempt: int
+    perfect: bool
+    gate_findings: list[Finding] = field(default_factory=list)
+    scope_findings: list[Finding] = field(default_factory=list)
+    tamper_findings: list[Finding] = field(default_factory=list)
+    stall_findings: list[Finding] = field(default_factory=list)
+    agent_reports: list[str] = field(default_factory=list)
+    upstream_before: str = ""
+    restarted: bool = False
+    stalled_role: str = ""
+
+
+@dataclass
+class RunReport:
+    achieved: bool
+    attempts: int
+    reason: str
+    sha: str = ""
+    push_detail: str = ""
+
+
+def _locked_snapshot(cfg, journal: Chronicle) -> dict[str, str]:
+    from hwloop.tools import ToolKit
+
+    kit = ToolKit(cfg, journal, "harness", 0, [])
+    return kit.snapshot_locked()
+
+
+def _restore_locked(cfg, journal: Chronicle, snapshot: dict[str, str]) -> list[str]:
+    """Put any locked file back exactly as the harness wrote it."""
+    restored: list[str] = []
+    for rel in snapshot:
+        path = cfg.repo_dir / rel
+        pristine = _pristine(cfg, rel)
+        if pristine is None:
+            continue
+        current = path.read_text(encoding="utf-8") if path.exists() else None
+        if current != pristine:
+            path.write_text(pristine, encoding="utf-8")
+            restored.append(rel)
+    if restored:
+        journal.tamper(restored)
+    return restored
+
+
+def _pristine(cfg, rel: str) -> str | None:
+    """Authoritative copy of a harness file, from the project's templates/goals."""
+    templates = {
+        "tb/tb_ddr4_ctrl.sv": cfg.project_root / "templates" / "tb" / "tb_ddr4_ctrl.sv",
+        "GOAL.md": cfg.spec_md,
+        "goals/goal.json": cfg.goal_json,
+        "goals/ACCEPTANCE_PROTOCOL.md": cfg.goals_dir / "ACCEPTANCE_PROTOCOL.md",
+    }
+    src = templates.get(rel)
+    return src.read_text(encoding="utf-8") if src and src.is_file() else None
+
+
+def seed_target_repo(cfg, journal: Chronicle) -> list[str]:
+    """Fill the repo with the harness files the agents must not edit."""
+    files = {
+        "rtl/ddr4_ctrl.sv": (cfg.project_root / "templates" / "rtl" / "ddr4_ctrl.sv").read_text(encoding="utf-8"),
+        "tb/tb_ddr4_ctrl.sv": (cfg.project_root / "templates" / "tb" / "tb_ddr4_ctrl.sv").read_text(encoding="utf-8"),
+        "GOAL.md": cfg.spec_md.read_text(encoding="utf-8"),
+        "goals/goal.json": cfg.goal_json.read_text(encoding="utf-8"),
+        "goals/ACCEPTANCE_PROTOCOL.md": (cfg.goals_dir / "ACCEPTANCE_PROTOCOL.md").read_text(encoding="utf-8"),
+        ".gitignore": "obj_dir/\n__pycache__/\n*.pyc\n.scratch/\n",
+    }
+    written = git_ops.seed_repo(cfg, files)
+    journal.agent("harness", "seeded", ", ".join(written))
+    return written
+
+
+def _scope_findings(cfg, attempt: int, touched: list[str]) -> list[Finding]:
+    out: list[Finding] = []
+    for rel in touched:
+        if cfgmod.is_ignored(rel) or cfgmod.is_harness_written(cfg, rel):
+            continue
+        if cfgmod.is_denied(rel):
+            out.append(Finding(
+                stage="SCOPE", attempt=attempt, file=rel,
+                message=f"agent modified harness-locked path `{rel}`",
+                fix_hint="work only in rtl/ or src/",
+            ))
+        elif not (rel.startswith("rtl/") or rel.startswith("src/")):
+            out.append(Finding(
+                stage="SCOPE", attempt=attempt, file=rel,
+                message=f"agent changed `{rel}` which is outside rtl/ and src/",
+                fix_hint="revert it; agents build the design under rtl/",
+            ))
+    return out
+
+
+def run_attempt(cfg, journal: Chronicle, attempt: int, task: str,
+                prior_feedback: str, ui=None) -> AttemptReport:
+    # 1. Always start from what GitHub has.
+    upstream = git_ops.fetch_latest(cfg)
+    report = AttemptReport(attempt=attempt, perfect=False, upstream_before=upstream)
+    journal.attempt_start(attempt, task, upstream)
+    if ui is not None:
+        ui.attempt(attempt, cfg.max_attempts, task, upstream)
+
+    snapshot = _locked_snapshot(cfg, journal)
+
+    context = prior_feedback
+    history: list[str] = []
+    # A second detector watches the pipeline as a whole: if the agents start handing
+    # each other the same notes, the whole cycle is repeating itself.
+    pipeline_detector = RepetitionDetector(
+        max_repeats=cfg.repeat_max_repeats,
+        max_window=cfg.repeat_phrase_window,
+    )
+    for role in PIPELINE:
+        if ui is not None:
+            ui.begin(role)
+        outcome = run_agent(role, cfg, journal, attempt, task, context=context,
+                            history=history, ui=ui)
+        if not outcome.restarted:
+            journal.agent(role, "finished", outcome.brief())
+        if ui is not None:
+            if not outcome.restarted:
+                ui.finish(role, outcome.brief())
+        else:
+            print(f"  [{attempt}] {role}: {outcome.brief()}")
+        history.append(f"[{role}] {outcome.brief()}")
+        report.agent_reports.append(f"[{role}] {outcome.report[:800]}")
+
+        if outcome.restarted:
+            report.restarted = True
+            report.stalled_role = role
+            tried = (f" after {outcome.compactions} context compaction(s)" if outcome.compactions
+                     else " without a usable compaction")
+            report.stall_findings.append(Finding(
+                stage="LOOP", attempt=attempt, file="rtl/ddr4_ctrl.sv",
+                message=(outcome.stall or f"agent `{role}` stalled in a repetition loop")
+                        + f"{tried}",
+                fix_hint=("restart the cycle with a different approach: pick one gate finding "
+                          "by file:line and change that code instead of restating the plan"),
+            ))
+            journal.agent("harness", "cycle cut short",
+                          f"{role} stalled; skipping the rest of the pipeline")
+            break
+
+        if not outcome.ok:
+            journal.agent(role, "failed", outcome.report[:400])
+            if ui is not None:
+                ui.failed(role, outcome.report)
+            else:
+                print(f"  [{attempt}] {role} FAILED: {outcome.report[:300]}")
+            break
+
+        context = context + "\n\n[" + role + "]\n" + outcome.report[:1500]
+        loop_signal = pipeline_detector.observe_text(outcome.report or "")
+        if loop_signal is not None:
+            report.restarted = True
+            report.stalled_role = role
+            report.stall_findings.append(Finding(
+                stage="LOOP", attempt=attempt, file="rtl/ddr4_ctrl.sv",
+                message=f"pipeline output is repeating itself — {loop_signal.render()}",
+                fix_hint="restart the cycle from GitHub with a new plan item; do not restate prior notes",
+            ))
+            journal.agent("harness", "cycle cut short", loop_signal.render())
+            break
+
+    # 2. Locked-file tamper audit.
+    tampered = _restore_locked(cfg, journal, snapshot)
+    report.tamper_findings = [
+        Finding(stage="TAMPER", attempt=attempt, file=rel,
+                message="harness-locked file was modified and has been restored",
+                fix_hint="never edit tb/, goals/, GOAL.md or the journal")
+        for rel in tampered
+    ]
+
+    # 3. Scope audit. Files the harness itself just restored are not agent edits.
+    restored = set(tampered)
+    touched = [rel for rel in git_ops.status(cfg).dirty if rel not in restored]
+    report.scope_findings = _scope_findings(cfg, attempt, touched)
+
+    # 4. Gates. Skipped when the cycle was cut short: the work is thrown away anyway,
+    #    so running a full simulation would only waste time before the restart.
+    if not report.restarted:
+        results, _goal_report = run_all_gates(cfg, attempt)
+        report.gate_findings = all_findings(results)
+        for r in results:
+            journal.gate(r.stage, r.passed, r.findings)
+
+        perfect, reasons = perfection(results)
+        perfect = perfect and not report.tamper_findings and not report.scope_findings
+        report.perfect = perfect
+        if ui is not None:
+            ui.gates(results)
+            ui.verdict(perfect, "; ".join(reasons))
+        journal.agent("harness", "gate verdict", "PERFECT" if perfect else "; ".join(reasons))
+    else:
+        journal.agent("harness", "gate verdict", "SKIPPED (cycle restarted)")
+    return report
+
+
+def _preflight_llm(cfg, journal: Chronicle) -> str:
+    """One tiny chat turn before spending an attempt on it.
+
+    A dead endpoint used to look like 6 identical gate failures; this names the real
+    cause (bad path, bad key, bad model id) immediately.
+    """
+    from llm_client import chat
+
+    try:
+        chat([{"role": "user", "content": "Reply with the single word OK."}],
+             max_tokens=64, temperature=0.0, retries=1)
+    except RuntimeError as exc:
+        journal.halt(f"LLM endpoint unusable: {exc}")
+        return str(exc)
+    return ""
+
+
+def run_loop(cfg, journal: Chronicle, task: str = DEFAULT_TASK, ui=None) -> RunReport:
+    journal.run_start(cfg, check_goal(cfg, 0).name)
+    prior_feedback = ""
+    consecutive_restarts = 0
+
+    problem = _preflight_llm(cfg, journal)
+    if problem:
+        if ui is not None:
+            ui.halt(f"LLM endpoint unusable: {problem}")
+        else:
+            print(f"[LLM UNREACHABLE] {problem}")
+        print("  fix LLM_API_URL / LLM_API_KEY / LLM_MODEL (the model id must be in the")
+        print("  server's own list: `GET /v1/models`) and run again.")
+        return RunReport(False, 0, f"HALT: LLM endpoint unusable: {problem}")
+
+    for attempt in range(1, cfg.max_attempts + 1):
+        started = time.time()
+        report = run_attempt(cfg, journal, attempt, task, prior_feedback, ui=ui)
+
+        if report.perfect:
+            goal = check_goal(cfg, attempt)
+            sha = git_ops.commit_local(cfg, f"hw-loop: perfect attempt {attempt}")
+            journal.commit(sha, git_ops.status(cfg).dirty or ["(nothing new)"])
+            journal.goal(goal.satisfied, goal.notes)
+            push = push_after_perfect(cfg, journal)
+            if ui is not None:
+                ui.achieved(f"attempt {attempt} commit {push.sha or sha}")
+            if push.pushed:
+                return RunReport(True, attempt, "GOAL ACHIEVED", push.sha, push.detail)
+            return RunReport(True, attempt, "perfect but not pushed", sha, push.detail)
+
+        # Not perfect: throw the work away and reconnect to GitHub.
+        findings = dedupe(report.stall_findings + report.tamper_findings +
+                          report.scope_findings + report.gate_findings)
+        reason = findings[0] if findings else None
+        upstream, discarded = git_ops.rollback_to_latest_github(cfg, reason)
+
+        if report.restarted:
+            consecutive_restarts += 1
+            journal.restart(attempt, report.stalled_role or "pipeline",
+                            reason.message if reason else "agent repeated itself",
+                            upstream, discarded, consecutive_restarts)
+            if ui is not None:
+                ui.restart(attempt, report.stalled_role or "pipeline",
+                           reason.render() if reason else "agent repeated itself",
+                           upstream, consecutive_restarts, cfg.max_cycle_restarts)
+            else:
+                print(f"[CYCLE RESTART] attempt {attempt} cut short ({time.time() - started:.0f}s): "
+                      f"discarded {len(discarded)} file change(s), rolled back to the latest "
+                      f"GitHub commit {upstream or 'HEAD'} and restarted the cycle "
+                      f"({consecutive_restarts}/{cfg.max_cycle_restarts})")
+                if reason:
+                    print(f"    because {reason.render()}")
+            prior_feedback = feedback_text(findings)
+            if consecutive_restarts >= cfg.max_cycle_restarts:
+                journal.halt(f"{consecutive_restarts} cycles in a row restarted because an agent "
+                             f"repeated the same phrases ({report.stalled_role or 'pipeline'})")
+                return RunReport(False, attempt,
+                                 f"HALT: agents repeated themselves {consecutive_restarts} "
+                                 f"cycles in a row")
+            continue
+
+        consecutive_restarts = 0
+        journal.rollback(upstream, reason, discarded)
+        if ui is not None:
+            ui.rollback(upstream, reason, len(discarded))
+            ui.findings(findings)
+        else:
+            print(f"[ROLLBACK TO GITHUB] attempt {attempt} discarded {len(discarded)} file change(s); "
+                  f"restored {upstream or 'HEAD'}")
+            if reason:
+                print(f"    because {reason.render()}")
+            print(f"[REJECTED] attempt {attempt} ({time.time() - started:.0f}s)\n"
+                  f"{render_report(findings)[:2000]}")
+        prior_feedback = feedback_text(findings)
+
+        if ui is not None and ui.stop_requested:
+            journal.halt("stopped by request")
+            return RunReport(False, attempt, "STOPPED: you asked the loop to stop")
+
+    journal.halt(f"{cfg.max_attempts} attempts without a perfect run")
+    return RunReport(False, cfg.max_attempts, "HALT: never reached PERFECT")

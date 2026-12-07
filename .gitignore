@@ -1,0 +1,18 @@
+# The loop's ending-point repo and the reference design clones.
+# `repos/` is a separate git world: `repos/ddr4_ctrl` is the target the agents
+# edit (its own GitHub repo), the rest are upstream references (litedram,
+# openlane2, UberDDR4, vortex). None of them belong in the pipeline repo.
+repos/
+
+# Scratch space: verilator builds, selftest clones, ad-hoc experiment scripts.
+.scratch/
+
+# Local secrets. Never commit an LLM key.
+.env
+
+__pycache__/
+*.pyc
+.pytest_cache/
+obj_dir/
+events.jsonl
+*.log

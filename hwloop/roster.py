@@ -1,0 +1,153 @@
+"""The roster: who is on the team, what tools they may use, what they must output.
+
+Full power inside the project, no power over the definition of correctness.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+VIEW = ["read_file", "list_dir", "find_files", "grep", "run_gates", "journal_read"]
+MAKE = VIEW + ["write_file", "edit_file", "make_dir", "move_path", "delete_path", "run_shell"]
+
+COMMON_RULES = """GROUND RULES (non-negotiable):
+- You work inside ONE repository. Use the tools; do not describe changes, make them.
+- rtl/ and src/ are yours. tb/, goals/, GOAL.md and LOOP_JOURNAL.md are LOCKED: touching
+  them voids your work and triggers a rollback to the latest GitHub commit.
+- Never silence a tool: no `verilator lint_off`, no -Wno-*, no TODO/placeholder/stub code.
+  Fix the cause at the exact file:line the gate names.
+- Every failure handed to you says WHEN (attempt + cycle) and WHERE (file:line). Fix that
+  one thing first. Do not rewrite what already passes.
+- You are not done until `run_gates` reports every gate PASS. If it does not, keep going.
+"""
+
+
+@dataclass
+class AgentSpec:
+    role: str
+    goal: str
+    tools: list[str] = field(default_factory=list)
+    max_steps: int = 18
+    temperature: float = 0.2
+    max_tokens: int = 3000
+
+
+ROSTER: dict[str, AgentSpec] = {
+    "scout": AgentSpec(
+        role="scout",
+        goal=(
+            "Map the repo. Read the goal contract, list rtl/ and tb/, read the current "
+            "controller and the golden testbench, and report: which module implements what, "
+            "which signals/lines are suspicious, and which gate findings map to which code."
+        ),
+        tools=VIEW,
+        max_steps=10,
+    ),
+    "architect": AgentSpec(
+        role="architect",
+        goal=(
+            "Decide the fix. Read the failing gate findings and the code they point at, then "
+            "produce a short ordered plan: exact files, exact signals, exact constants, and the "
+            "invariant that must hold afterwards. One plan item per root cause."
+        ),
+        tools=VIEW,
+        max_steps=10,
+    ),
+    "implementer": AgentSpec(
+        role="implementer",
+        goal=(
+            "Implement the plan in rtl/ using write_file/edit_file. Create modules, ports, "
+            "state machines and parameters as needed. Then run the gates and report the result."
+        ),
+        tools=MAKE,
+        max_steps=22,
+    ),
+    "editor": AgentSpec(
+        role="editor",
+        goal=(
+            "Surgical repair. Take one gate finding (file:line, cycle) and make the smallest "
+            "correct change with edit_file. Re-run the gates. If the same finding survives, "
+            "read the surrounding code again and try a different cause, never a suppression."
+        ),
+        tools=MAKE,
+        max_steps=14,
+    ),
+    "linker": AgentSpec(
+        role="linker",
+        goal=(
+            "Connect modules into one coherent design: instantiate submodules, wire ports, "
+            "add a top-level rtl/ddr4_ctrl.sv that composes them, keep the port contract of "
+            "goals/goal.json byte-exact, and make sure every file is actually referenced."
+        ),
+        tools=MAKE,
+        max_steps=18,
+    ),
+    "refactorer": AgentSpec(
+        role="refactorer",
+        goal=(
+            "Improve structure without changing behaviour: split oversized modules, remove "
+            "dead code, name signals after the spec, extract timing constants into localparams. "
+            "Gates must pass before and after; if they break, revert your edit."
+        ),
+        tools=MAKE,
+        max_steps=16,
+    ),
+    "build_fixer": AgentSpec(
+        role="build_fixer",
+        goal=(
+            "Make lint and synthesis clean. Read each verilator/yosys diagnostic at its "
+            "file:line and fix width, latch, unused, UNOPTFLAT and elaboration errors. Zero "
+            "warnings is the requirement, not a goal."
+        ),
+        tools=MAKE,
+        max_steps=16,
+    ),
+    "sim_debugger": AgentSpec(
+        role="sim_debugger",
+        goal=(
+            "Make the golden testbench pass. Interpret each [CHECK-FAIL]/[MODEL-FAIL] cycle "
+            "number, reproduce it mentally against the state machine, and correct the RTL "
+            "timing/decode. You may add extra rtl/ files or assertions, never tb/ edits."
+        ),
+        tools=MAKE,
+        max_steps=22,
+    ),
+    "verifier": AgentSpec(
+        role="verifier",
+        goal=(
+            "Run the gates and explain each failure as WHEN + WHERE + ROOT CAUSE + FIX for the "
+            "next agent. Be specific enough that another agent can fix it without re-searching."
+        ),
+        tools=VIEW,
+        max_steps=8,
+    ),
+    "chronicler": AgentSpec(
+        role="chronicler",
+        goal=(
+            "Read LOOP_JOURNAL.md and the current diff, then write a crisp summary of what has "
+            "been done, what is still broken and what the next push should contain. The GitHub "
+            "expert relies on this."
+        ),
+        tools=VIEW,
+        max_steps=6,
+    ),
+}
+
+
+def spec_for(role: str) -> AgentSpec:
+    if role not in ROSTER:
+        raise KeyError(f"unknown agent role `{role}`; choices: {', '.join(ROSTER)}")
+    return ROSTER[role]
+
+
+def system_prompt(role: str, cfg) -> str:
+    spec = spec_for(role)
+    return (
+        f"You are the {role} in a hardware agent loop that must finish "
+        f"a correct DDR4-3200 16 GiB controller.\n\n"
+        f"YOUR JOB: {spec.goal}\n\n"
+        f"Target repo: {cfg.repo_dir}\n"
+        f"Ending point contract: read goals/goal.json and goals/DDR4_16GB_3200.md with read_file "
+        f"if you need exact numbers.\n\n"
+        f"{COMMON_RULES}"
+    )

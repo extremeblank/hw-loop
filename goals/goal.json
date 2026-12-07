@@ -1,0 +1,40 @@
+{
+  "name": "DDR4-3200 16 GiB controller (rtl/ddr4_ctrl.sv)",
+  "ending_point": "rtl/ddr4_ctrl.sv passes lint + golden acceptance simulation + synthesis with zero warnings",
+  "module": "ddr4_ctrl",
+  "rtl_globs": ["rtl/**/*.sv", "src/**/*.sv"],
+  "testbench_files": ["tb/tb_ddr4_ctrl.sv"],
+  "testbench_top": "tb_ddr4_ctrl",
+  "required_params": {
+    "DENSITY_GIB": 16,
+    "ADDR_BITS": 34,
+    "ROW_BITS": 14,
+    "COL_BITS": 10,
+    "BANK_BITS": 2,
+    "BANK_GROUP_BITS": 2,
+    "DQ_BITS": 64,
+    "USER_DATA_BITS": 512,
+    "BL": 8,
+    "CL": 22,
+    "RCD": 22,
+    "RP": 22,
+    "RAS_MIN": 53,
+    "RC": 75,
+    "RFC": 368,
+    "TREFI": 6240
+  },
+  "required_input_ports": [
+    "clk", "rst_n", "req_valid", "req_write", "req_addr", "req_wdata", "dq_i"
+  ],
+  "required_output_ports": [
+    "req_ready", "rsp_valid", "rsp_rdata",
+    "cs_n", "act_n", "ras_n", "cas_n", "we_n",
+    "bank", "bank_group", "row", "col", "dq_o", "dq_oe"
+  ],
+  "min_checks": 24,
+  "notes": {
+    "geometry": "64-byte burst x 1024 columns x 16384 rows x 16 banks = 16 GiB",
+    "timing": "DDR4-3200 CL22: tCK=0.625ns, tRCD=tRP=22, tRAS=53, tRC=75, tRFC1=368, TREFI=6240",
+    "cycle_convention": "see goals/ACCEPTANCE_PROTOCOL.md: a command visible at cycle X is observed at cycle X"
+  }
+}
