@@ -93,8 +93,11 @@ Every rule below is enforced by the harness, not requested of the model.
 ## Requirements
 
 - Python **3.10+** (stdlib only — no third-party packages)
-- [Verilator](https://verilator.org/) — lint and simulation
-- [Yosys](https://yosyshq.net/yosys/) — synthesis gate
+- [Verilator](https://verilator.org/) — lint and simulation. Use a recent one: the golden
+  testbench takes a part-select of a function-call result
+  (`get_ent(run_key)[idx*DQ_BITS +: DQ_BITS]`), which older parsers reject. 5.020 (the
+  current Debian/Ubuntu package) fails; 5.046 works, and CI is pinned to 5.046.
+- [Yosys](https://yosyshq.net/yosys/) — synthesis gate (the distro package is enough)
 - An OpenAI-compatible chat endpoint with `tools` support (also works with plain
   completion servers that emit ```tool blocks)
 - `gh` CLI, authenticated — optional; without it the loop uses a local bare mirror and
@@ -249,7 +252,8 @@ guards fire without false positives, and that compaction empties an over-full co
 python3 hwloop_cli.py selftest
 ```
 
-CI runs exactly this on every push (`.github/workflows/selftest.yml`).
+CI runs exactly this on every push (`.github/workflows/selftest.yml`), inside the
+official `verilator/verilator:v5.046` image for the reason above.
 
 ---
 
