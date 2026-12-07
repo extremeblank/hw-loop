@@ -30,5 +30,17 @@ jobs:
           verilator --version
           yosys --version
 
+      - name: Debug verilator build of the reference design
+        run: |
+          set -x
+          mkdir -p /tmp/w/rtl /tmp/w/tb /tmp/w/goals /tmp/build
+          cp tests/reference/ddr4_ctrl.sv /tmp/w/rtl/
+          cp templates/tb/tb_ddr4_ctrl.sv /tmp/w/tb/
+          cp goals/goal.json /tmp/w/goals/
+          cd /tmp/w
+          verilator --binary --timing --main -Wall --assert -j 4 \
+            --Mdir /tmp/build -o hwloop_sim --top-module tb_ddr4_ctrl \
+            rtl/ddr4_ctrl.sv tb/tb_ddr4_ctrl.sv 2>&1 | tail -40
+
       - name: Validate the harness
         run: python3 hwloop_cli.py selftest
