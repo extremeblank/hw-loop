@@ -2,6 +2,12 @@ name: selftest
 
 # The harness selftest needs no LLM and no network: it proves the gates catch a bad
 # design, accept a known-good one, and that the locks and repetition guards hold.
+#
+# The golden testbench uses a part-select on a function-call result
+# (`get_ent(run_key)[idx*DQ_BITS +: DQ_BITS]`), which older Verilator parsers reject.
+# Ubuntu's apt package is pinned to 5.020, so the job runs in the official Verilator
+# image, pinned to the same minor version the loop is developed against. Yosys only has
+# to elaborate and report latches, so the distro package is fine.
 
 on:
   push:
@@ -12,35 +18,25 @@ on:
 jobs:
   selftest:
     runs-on: ubuntu-24.04
+    container:
+      image: verilator/verilator:v5.046
+      # The image's ENTRYPOINT wraps a single verilator call; steps need a shell.
+      options: --entrypoint ""
+    env:
+      VERILATOR_ROOT: /usr/local/share/verilator
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install gate tools
+      - name: Install Yosys and Python
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends verilator yosys
+          apt-get update
+          apt-get install -y --no-install-recommends python3 yosys
 
       - name: Show tool versions
         run: |
           python3 --version
           verilator --version
           yosys --version
-
-      - name: Debug verilator build of the reference design
-        run: |
-          set -x
-          mkdir -p /tmp/w/rtl /tmp/w/tb /tmp/w/goals /tmp/build
-          cp tests/reference/ddr4_ctrl.sv /tmp/w/rtl/
-          cp templates/tb/tb_ddr4_ctrl.sv /tmp/w/tb/
-          cp goals/goal.json /tmp/w/goals/
-          cd /tmp/w
-          verilator --binary --timing --main -Wall --assert -j 4 \
-            --Mdir /tmp/build -o hwloop_sim --top-module tb_ddr4_ctrl \
-            rtl/ddr4_ctrl.sv tb/tb_ddr4_ctrl.sv 2>&1 | tail -40
 
       - name: Validate the harness
         run: python3 hwloop_cli.py selftest
