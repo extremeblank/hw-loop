@@ -1,13 +1,14 @@
 """Context compaction for agents, the same job Zed's `/compact` slash command does.
 
-A stalled agent is usually not dumb, it is out of room: hundreds of tool results and
-its own repeated sentences fill the window, the model starts thrashing, and the
-repetition detector fires. Throwing the *whole* context away is just as bad, because
-then the agent re-reads every file from zero.
+Compaction fires ONLY when a context is genuinely full - either our estimate crosses
+the configured threshold (MODEL_CONTEXT_TOKENS * COMPACT_TRIGGER_PCT, or an absolute
+CONTEXT_TOKENS), or the endpoint itself refuses the prompt as too long. It never
+fires because an agent repeated itself: that restarts the cycle from GitHub instead.
 
-So: empty the current context, replace it with a compacted brief of what actually
-happened, and keep only the last few turns verbatim. The new message list is what
-gets sent to the freeLLMAPI endpoint from here on.
+Throwing the *whole* context away is just as bad, because then the agent re-reads
+every file from zero. So: empty the current context, replace it with a compacted
+brief of what actually happened, and keep only the last few turns verbatim. The new
+message list is what gets sent to the LLM endpoint from here on.
 
 Two ways to build the brief:
   online  - `llm_client.compact_context()` asks the API to write it (optionally with a
@@ -38,6 +39,22 @@ At most 40 lines. Write no preamble and no closing remark."""
 
 _TOKEN_DIVISOR = 4
 
+# When the endpoint itself refuses a prompt because it does not fit, that is the most
+# reliable possible reading of "the context is full", so it triggers compaction too.
+_OVERFULL_MARKERS = (
+    "context length",
+    "context window",
+    "maximum context",
+    "too many tokens",
+    "token limit",
+    "prompt is too long",
+    "reduce the length",
+    "input is too long",
+    "exceeds the model",
+    "exceeds the maximum",
+    "request too large",
+)
+
 
 def estimate_tokens(messages: list[dict]) -> int:
     """Rough token estimate; good enough to decide when a context is too full."""
@@ -50,8 +67,28 @@ def estimate_tokens(messages: list[dict]) -> int:
     return total
 
 
+def compact_threshold(cfg) -> int:
+    """The configured token level at which a context counts as full."""
+    return getattr(cfg, "compact_threshold", None) or cfg.context_tokens
+
+
+def context_usage(messages: list[dict], cfg) -> tuple[int, int, int]:
+    """(estimated tokens, threshold, percent of the threshold) for the board."""
+    limit = compact_threshold(cfg)
+    used = estimate_tokens(messages)
+    return used, limit, min(999, int(used * 100 / max(1, limit)))
+
+
 def needs_compaction(messages: list[dict], cfg) -> bool:
-    return estimate_tokens(messages) > cfg.context_tokens
+    """True only when the context is genuinely full: never because an agent repeated
+    itself, never on a timer."""
+    return estimate_tokens(messages) >= compact_threshold(cfg)
+
+
+def looks_overfull(error: object) -> bool:
+    """Did the API reject the turn because the prompt did not fit its window?"""
+    text = str(error or "").lower()
+    return any(marker in text for marker in _OVERFULL_MARKERS)
 
 
 def _clip(text: str, limit: int) -> str:

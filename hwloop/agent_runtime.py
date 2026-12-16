@@ -17,10 +17,15 @@ import json
 from dataclasses import dataclass, field
 
 from hwloop import roster
-from hwloop.context_compactor import compact, needs_compaction
+from hwloop.context_compactor import (
+    compact,
+    context_usage,
+    looks_overfull,
+    needs_compaction,
+)
 from hwloop.findings import Finding, dedupe
 from hwloop.repetition import RepetitionDetector
-from hwloop.tools import ToolCall, ToolKit, ToolError
+from hwloop.tools import ToolCall, ToolError, ToolKit
 from llm_client import chat
 
 # Tools that change the repo. Any one of them is real progress, so repeating another
@@ -104,30 +109,62 @@ def run_agent(role: str, cfg, journal, attempt: int, task: str,
 
         def drive(msgs: list[dict], steps_budget: int, det: RepetitionDetector):
             """Run one life of the agent. Returns (report, steps, stall | None | 'llm-down')."""
-            nonlocal report
+            nonlocal report, compactions
+
+            def empty_context(reason: str) -> bool:
+                """Empty this context into a brief. False when it has none left."""
+                nonlocal compactions
+                if compactions >= cfg.max_compactions:
+                    return False
+                comp = compact(cfg, journal, role, msgs, kit.calls, kit.writes, reason=reason)
+                compactions += 1
+                det.reset()
+                msgs[:] = comp.messages
+                if ui is not None:
+                    ui.compacted(role, comp.brief())
+                return True
+
             steps = 0
             for steps in range(1, steps_budget + 1):
-                # A context that is simply too full makes models thrash and repeat
-                # themselves, so compact before it gets that bad.
-                if needs_compaction(msgs, cfg):
-                    comp = compact(cfg, journal, role, msgs, kit.calls, kit.writes,
-                                   reason=f"context over the {cfg.context_tokens}-token budget")
-                    det.reset()
-                    msgs[:] = comp.messages
-                    if ui is not None:
-                        ui.compacted(role, comp.brief())
+                used, limit, _pct = context_usage(msgs, cfg)
+                if ui is not None and hasattr(ui, "context"):
+                    ui.context(role, used, limit)
+
+                # Compaction is for a context that is FULL, nothing else: no timer and
+                # no penalty for an agent that merely repeated itself.
+                if needs_compaction(msgs, cfg) and not empty_context(
+                        f"context full: ~{used}/{limit} estimated tokens"):
+                    return (report, steps, Finding(
+                        stage="LOOP", attempt=attempt,
+                        message=(f"context is still over the {limit}-token budget after "
+                                 f"{compactions} compaction(s)"),
+                        fix_hint="raise MODEL_CONTEXT_TOKENS / COMPACT_TRIGGER_PCT, or lower "
+                                 "the tool output the agent asks for",
+                    ))
 
                 try:
-                    text, calls = chat(
+                    turn = chat(
                         msgs,
                         tools=kit.schemas(),
                         max_tokens=spec.max_tokens,
                         temperature=spec.temperature,
                     )
                 except RuntimeError as exc:
+                    # The server refusing the prompt for length is the clearest possible
+                    # signal that the context is full, so compact and retry this step.
+                    if looks_overfull(exc) and empty_context(
+                            f"the API rejected the prompt as too long: {str(exc)[:200]}"):
+                        continue
                     return f"LLM unavailable: {exc}", steps, "llm-down"
 
+                # A stubbed or older client may return only (text, calls).
+                text, calls = turn[0], turn[1]
+                reasoning = turn[2] if len(turn) > 2 else ""
+
                 msgs.append({"role": "assistant", "content": text or ""})
+                if reasoning and ui is not None:
+                    # Thinking is shown, but never fed back as part of the answer.
+                    ui.think(role, reasoning)
                 if text:
                     report = text
                     if ui is not None:
@@ -155,17 +192,22 @@ def run_agent(role: str, cfg, journal, attempt: int, task: str,
                     if signal is not None:
                         break
                     accepted = True
+                    path, diff = "", None
                     try:
                         result = kit.execute(call["name"], call["arguments"])
                         if call["name"] in MUTATING_TOOLS:
                             mutated = True
+                        recorded = kit.calls[-1] if kit.calls else None
+                        if recorded is not None and recorded.name == call["name"]:
+                            path, diff = recorded.path, recorded.diff
                     except ToolError as exc:
                         accepted = False
                         result = f"TOOL REJECTED: {exc}"
                         kit.calls.append(ToolCall(name=call["name"], arguments=call["arguments"],
                                                   result=str(exc), ok=False))
                     if ui is not None:
-                        ui.tool(role, call["name"], call["arguments"], result, accepted)
+                        ui.tool(role, call["name"], call["arguments"], result, accepted,
+                                path=path, diff=diff)
                     msgs.append({
                         "role": "user",
                         "content": f"[tool {call['name']} result]\n{result[:4000]}",
@@ -196,7 +238,10 @@ def run_agent(role: str, cfg, journal, attempt: int, task: str,
         if ui is not None:
             ui.stalled(role, stall.render())
 
-        if life < max(1, cfg.compact_lives):
+        # A repeating agent is a thinking failure, not a full context: by default the
+        # cycle is cut short here and restarted from GitHub. COMPACT_ON_STALL=1 brings
+        # back the older "empty the context and try the agent again" behaviour.
+        if cfg.compact_on_stall and life < max(1, cfg.compact_lives):
             # Empty the context, hand back a compacted brief, try again in a clean window.
             comp = compact(cfg, journal, role, messages, kit.calls, kit.writes,
                            reason=stall.render())
@@ -208,17 +253,23 @@ def run_agent(role: str, cfg, journal, attempt: int, task: str,
                 ui.compacted(role, f"{comp.brief()}; restarting with {cfg.compacted_steps} steps")
             continue
 
-    return AgentOutcome(
-        role=role,
-        report=report or "(no summary produced)",
-        steps=total_steps,
-        calls=kit.calls,
-        writes=kit.writes,
-        ok=False,
-        restarted=True,
-        stall=stall.render() if stall not in (None, "llm-down") else str(stall),
-        compactions=compactions,
-    )
+        return AgentOutcome(
+            role=role,
+            report=report or "(no summary produced)",
+            steps=total_steps,
+            calls=kit.calls,
+            writes=kit.writes,
+            ok=False,
+            restarted=True,
+            stall=stall.render() if stall not in (None, "llm-down") else str(stall),
+            compactions=compactions,
+        )
+
+    # Unreachable in practice: every life either returns or continues with a fresh
+    # context, and the last life cannot continue.
+    return AgentOutcome(role=role, report=report or "(no summary produced)",
+                        steps=total_steps, calls=kit.calls, writes=kit.writes,
+                        ok=False, restarted=True, stall=str(stall), compactions=compactions)
 
 
 def render_outcome(outcome: AgentOutcome) -> str:

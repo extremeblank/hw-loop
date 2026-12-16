@@ -6,13 +6,14 @@
   hwloop agent <role> <task>  wake one agent with full tool access
   hwloop rollback             discard local work, restore the latest GitHub commit
   hwloop push                 wake the GitHub expert once, then kill it
-  hwloop status               repo/journal/goal summary
-  hwloop selftest             prove the harness works without any LLM
+  hwloop context               show when/why compaction fires, how to retune it
+  hwloop selftest               prove the harness works without any LLM
 
-A cycle is short by design: if an agent starts repeating the same one or two
-phrases (or re-issuing the identical tool call) its context is emptied and replaced
-by a compacted brief and it starts again; if that also stalls, the cycle is cut short,
-the work is rolled back to the latest GitHub commit and the cycle restarts.
+Context is compacted ONLY when it is actually full: once the estimated prompt
+crosses the configured threshold (MODEL_CONTEXT_TOKENS * COMPACT_TRIGGER_PCT, or
+an absolute CONTEXT_TOKENS), or when the API itself refuses the prompt as too
+long. An agent that repeats itself is a thinking failure, so the cycle is cut
+short, the work is rolled back to the latest GitHub commit and the cycle restarts.
 """
 
 from __future__ import annotations
@@ -53,15 +54,22 @@ def cmd_run(cfg, args) -> int:
         cfg.max_cycle_restarts = args.max_restarts
     if args.repeat_max is not None:
         cfg.repeat_max_repeats = args.repeat_max
-    if args.compact_lives is not None:
-        cfg.compact_lives = args.compact_lives
     if args.context_tokens is not None:
         cfg.context_tokens = args.context_tokens
+    if args.model_context_tokens is not None:
+        cfg.model_context_tokens = args.model_context_tokens
+    if args.compact_pct is not None:
+        cfg.compact_trigger_pct = args.compact_pct
+    if args.max_compactions is not None:
+        cfg.max_compactions = args.max_compactions
+    if args.compact_on_stall:
+        cfg.compact_on_stall = True
     if args.no_compact_llm:
         cfg.compact_with_llm = False
     journal = _journal(cfg)
     if not (cfg.repo_dir / "rtl").is_dir():
         seed_target_repo(cfg, journal)
+    print(_context_policy_line(cfg))
 
     from hwloop.console import Dashboard, supports_color
     from hwloop.orchestrator import PIPELINE
@@ -144,6 +152,45 @@ def cmd_status(cfg, args) -> int:
     for v in goal.violations[:10]:
         print(f"  - {v}")
     print(f"journal: {cfg.journal_path}")
+    return 0
+
+
+def _context_policy_line(cfg) -> str:
+    if cfg.context_tokens > 0:
+        source = f"absolute override CONTEXT_TOKENS={cfg.context_tokens}"
+    else:
+        source = f"{cfg.compact_trigger_pct}% of a {cfg.model_context_tokens}-token model window"
+    stall = ", compact_on_stall ON" if cfg.compact_on_stall else ""
+    return (f"context: compact at {cfg.compact_threshold} estimated tokens ({source}) · "
+            f"at most {cfg.max_compactions} compaction(s) per agent{stall}")
+
+
+def cmd_context(cfg, args) -> int:
+    """Show the compaction budget: when it fires, and how to retune it per model."""
+    print(_context_policy_line(cfg))
+    print()
+    print("Compaction fires ONLY when the context is actually full:")
+    print("  1. the estimated prompt crosses the threshold above, or")
+    print("  2. the API itself refuses the prompt as too long.")
+    print("An agent that repeats itself does NOT compact: that restarts the cycle from GitHub.")
+    print()
+    print("Tune the threshold to your model (env vars or `hwloop run` flags):")
+    print("  MODEL_CONTEXT_TOKENS=<n>    the window of the model behind LLM_API_URL")
+    print("                              (--model-context-tokens)")
+    print("  COMPACT_TRIGGER_PCT=<n>     compact at this % of the window; default 80")
+    print("                              (--compact-pct)")
+    print("  CONTEXT_TOKENS=<n>          absolute token threshold, beats the two above")
+    print("                              (--context-tokens)")
+    print("  MAX_COMPACTIONS=<n>         max times one agent is emptied per cycle; default 2")
+    print("  COMPACT_ON_STALL=1          old behaviour: also compact a repeating agent")
+    from hwloop.agent_runtime import brief_path
+
+    print()
+    print("persisted compacted briefs (read by the next cycle):")
+    for role in sorted(ROSTER):
+        path = brief_path(cfg, role)
+        size = "(none)" if not path.is_file() else f"{path.stat().st_size} bytes"
+        print(f"  {role:<14} {size}")
     return 0
 
 
@@ -279,7 +326,7 @@ def cmd_selftest(cfg, args) -> int:
 
     full = chatter(40)
     results.append(("over-full context is detected", needs_compaction(full, chat_cfg),
-                    f"{estimate_tokens(full)} est. tokens > budget {chat_cfg.context_tokens}"))
+                    f"{estimate_tokens(full)} est. tokens > budget {chat_cfg.compact_threshold}"))
 
     class _Call:
         def __init__(self, name, arguments, result, ok=True):
@@ -302,6 +349,29 @@ def cmd_selftest(cfg, args) -> int:
              {"role": "assistant", "content": "short"}, {"role": "user", "content": "r"}]
     results.append(("a small context is left alone", not needs_compaction(small, chat_cfg),
                     f"{estimate_tokens(small)} est. tokens"))
+
+    # Compaction policy: it fires on a full context, not on repetition, and the
+    # threshold is derived from the model window so any model can retune it.
+    from hwloop.config import Config
+    from hwloop.context_compactor import compact_threshold, context_usage, looks_overfull
+
+    derived = Config(model_context_tokens=20000, compact_trigger_pct=50)
+    results.append(("the threshold derives from the model window",
+                    derived.compact_threshold == 10000,
+                    f"{derived.model_context_tokens} * 50% -> {derived.compact_threshold}"))
+    pinned = Config(context_tokens=5000, model_context_tokens=20000)
+    results.append(("an absolute CONTEXT_TOKENS overrides the derivation",
+                    pinned.compact_threshold == 5000,
+                    f"context_tokens={pinned.context_tokens} -> {pinned.compact_threshold}"))
+    results.append(("default config does not compact a repeating agent",
+                    Config().compact_on_stall is False, ""))
+    results.append(("an API 'prompt too long' refusal counts as full",
+                    looks_overfull("HTTP 400: this model's maximum context length is 8192 tokens")
+                    and not looks_overfull("HTTP 401: Unauthorized"), ""))
+    used, limit, pct = context_usage(full, chat_cfg)
+    results.append(("context_usage reports used/limit/percent",
+                    used >= limit and pct >= 100 and limit == chat_cfg.compact_threshold,
+                    f"used={used} limit={limit} pct={pct}"))
 
     # the harness's own journal must never be blamed on an agent
     from hwloop.orchestrator import _scope_findings
@@ -371,11 +441,17 @@ def build_parser() -> argparse.ArgumentParser:
                      help="how many restarted cycles in a row before the loop gives up")
     run.add_argument("--repeat-max", type=int, default=None,
                      help="how many times the same 1-2 phrases may repeat before the cycle restarts")
-    run.add_argument("--compact-lives", type=int, default=None,
-                     help="lives per agent: 2 = normal life then one compacted context (default), "
-                          "1 = never compact mid-agent")
+    run.add_argument("--model-context-tokens", type=int, default=None,
+                     help="the token window of the model behind LLM_API_URL; default 32000")
+    run.add_argument("--compact-pct", type=int, default=None,
+                     help="compact once the context crosses this %% of the model window; default 80")
     run.add_argument("--context-tokens", type=int, default=None,
-                     help="token budget before an agent's context is compacted mid-run")
+                     help="absolute token threshold at which the context counts as full (beats "
+                          "window + percentage)")
+    run.add_argument("--max-compactions", type=int, default=None,
+                     help="how many times one agent's context may be emptied per cycle; default 2")
+    run.add_argument("--compact-on-stall", action="store_true",
+                     help="also compact an agent that merely repeats itself (old behaviour)")
     run.add_argument("--no-compact-llm", action="store_true",
                      help="build the compacted brief offline instead of asking the API")
     run.add_argument("--no-ui", action="store_true",
@@ -396,6 +472,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("rollback", help="discard local work, restore latest GitHub commit").set_defaults(func=cmd_rollback)
     sub.add_parser("push", help="wake the GitHub expert once").set_defaults(func=cmd_push)
     sub.add_parser("status", help="repo + journal + goal summary").set_defaults(func=cmd_status)
+    context = sub.add_parser("context", help="show when/why compaction fires and how to retune it")
+    context.set_defaults(func=cmd_context)
     sub.add_parser("selftest", help="validate the harness without an LLM").set_defaults(func=cmd_selftest)
     return p
 

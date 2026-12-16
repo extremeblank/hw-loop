@@ -93,12 +93,12 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 # Syntax colours, plain mode: an IDE palette built from basic ANSI so it works on
 # any terminal, with 256-color backgrounds used when the terminal offers them.
 TOKEN_ANSI = {
-    KEYWORD: BOLD + BLUE,
-    TYPE: YELLOW,
-    STRING: GREEN,
-    NUMBER: MAGENTA,
+    KEYWORD: "\033[1;34m",
+    TYPE: "\033[33m",
+    STRING: "\033[32m",
+    NUMBER: "\033[35m",
     COMMENT: "\033[2;90m",
-    MACRO: MAGENTA,
+    MACRO: "\033[35m",
     NAME: "",
     PLAIN: "",
 }
@@ -355,6 +355,7 @@ class Dashboard:
 
         self.status: dict[str, str] = {}
         self.detail: dict[str, str] = {}
+        self.ctx_pct: dict[str, int] = {}
         self.transcripts: dict[str, list[ChatItem]] = {}
         self._reset_roles()
 
@@ -363,7 +364,8 @@ class Dashboard:
         self.chat_cursor = 0
         self.list_scroll = 0
         self.chat_scroll = 0
-        self.expanded_all = False      # `v`
+        self.verbose_tools = True      # plain mode: show a line for every tool call
+        self.expand_all = False        # `v`: every action in the chat is opened
         self.show_diffs = True         # `d`
         self.stop_requested = False
 
@@ -393,6 +395,7 @@ class Dashboard:
             self.roles = list(roles)
         self.status = {r: "waiting" for r in self.roles}
         self.detail = {r: "" for r in self.roles}
+        self.ctx_pct = {r: 0 for r in self.roles}
         self.transcripts = {r: [] for r in self.roles}
 
     # ------------------------------------------------------------ lifecycle
@@ -457,8 +460,15 @@ class Dashboard:
         return f"{self.paint.head(title)} {self.paint.dim(upstream)}".rstrip()
 
     def _board_rows(self) -> list[tuple[int, str, str, str]]:
-        return [(i, role, self.status.get(role, "waiting"), self.detail.get(role, ""))
-                for i, role in enumerate(self.roles)]
+        rows = []
+        for i, role in enumerate(self.roles):
+            detail = self.detail.get(role, "")
+            if not detail:
+                # While an agent is still running, use the slot for its context fill.
+                pct = self.ctx_pct.get(role, 0)
+                detail = f"ctx {pct}%" if pct and self.status.get(role) == "running" else ""
+            rows.append((i, role, self.status.get(role, "waiting"), detail))
+        return rows
 
     def _board_lines(self) -> list[str]:
         rows = []
@@ -501,13 +511,16 @@ class Dashboard:
         ]
 
     def _render_plain(self, style: str, cells: list[tuple[str, str]], role: str = "") -> str:
+        bg = self._diff_bg(style)
         body = ""
         for text, token in cells:
             code = TOKEN_ANSI.get(token, "")
-            body += self.paint.c(code, text) if code else text
+            if not code or not self.paint.enabled:
+                body += text
+                continue
+            body += f"{code}{text}{RESET}" if not bg else f"{code}{text}{RESET}{bg}"
         if style == "say":
             return self.paint.c(ROLE_COLORS.get(role, GRAY), body)
-        bg = self._diff_bg(style)
         if bg:
             return self.paint.c(bg, body)
         return self.paint.c(ROW_ANSI.get(style, ""), body)
@@ -519,17 +532,20 @@ class Dashboard:
 
     # ------------------------------------------------------------ chat rows
     def _expanded(self, item: ChatItem) -> bool:
-        return item.expanded or self.expanded_all
+        return item.expanded or self.expand_all
 
     def _chat_rows(self, role: str, width: int) -> list[tuple[int, str, list[tuple[str, str]]]]:
         """Every visible row of an agent's chat: headline, then the opened detail."""
         rows: list[tuple[int, str, list[tuple[str, str]]]] = []
         for idx, item in enumerate(self.transcripts.get(role, [])):
-            rows.append((idx, item.style, self._cells(item.text, None)))
+            head = f"{item.icon} {item.text}" if item.icon else item.text
+            rows.append((idx, item.style, self._cells(head, None)))
             if not self._expanded(item):
                 continue
+            # Detail lines are tool messages (JSON args, status text), not source code,
+            # so they stay un-tokenised; only diff rows get IDE-style colours.
             for line in item.detail:
-                for wrapped in self._wrap(line, item.lang, width):
+                for wrapped in self._wrap(line, None, width):
                     rows.append((idx, "detail", wrapped))
             if item.diff is not None and self.show_diffs:
                 rows.extend(self._diff_rows(idx, item.diff, item.lang, width))
@@ -617,7 +633,7 @@ class Dashboard:
         icon, verb = display.tool_icon(name)
         target = path or display.tool_target(arguments)
         args = json.dumps(arguments, sort_keys=True)[:120]
-        headline = f"{icon} {verb:<7} {target}" if target else f"{icon} {verb}"
+        headline = f"{verb:<7} {target}" if target else verb
         item = ChatItem(kind="tool", text=headline, style="tool", icon=icon,
                         expanded=bool(diff and self.show_diffs),
                         lang=display.language_of(target))
@@ -627,10 +643,10 @@ class Dashboard:
         self._append(role, item)
 
         lines = []
-        if self.verbose_tools or self.expanded_all:
+        if self.verbose_tools:
             marker = self.paint.c(GRAY, icon) if ok else self.paint.bad("✗")
-            lines = [f"    {marker} {self.paint.dim(_first_line(f'{verb} {target}', 80))} "
-                     f"{self.paint.dim(_first_line(result, 70))}"]
+            lines = [(f"    {marker} {self.paint.dim(_first_line(f'{verb} {target}', 80))} "
+                      f"{self.paint.dim(_first_line(result, 70))}")]
         if item.diff is not None and self.show_diffs:
             lines.extend(self._render_plain_row_set(self._diff_rows(len(self.transcripts.get(role, [])) - 1,
                                                                     item.diff, item.lang, PLAIN_WIDTH), role))
@@ -648,8 +664,8 @@ class Dashboard:
             self.status[role] = "done"
             self.detail[role] = brief
         self._append(role, ChatItem(kind="sys", text=_first_line(brief, 140), style="sys"))
-        self._emit("finish", [f"  {self.paint.role(role)} {self.paint.ok('done')} "
-                              f"{self.paint.dim(_first_line(brief, 120))}"], log=False)
+        self._emit("finish", [(f"  {self.paint.role(role)} {self.paint.ok('done')} "
+                               f"{self.paint.dim(_first_line(brief, 120))}")])
 
     def stalled(self, role: str, why: str) -> None:
         with self._lock:
@@ -657,8 +673,21 @@ class Dashboard:
             self.detail[role] = "repeating itself"
         self._append(role, ChatItem(kind="stall", text=_first_line(why, 140), style="bad",
                                    icon="!", expanded=True))
-        self._emit("stalled", [f"  {self.paint.role(role)} {self.paint.bad('STALL')} "
-                               f"{_first_line(why, 140)}"])
+        self._emit("stalled", [(f"  {self.paint.role(role)} {self.paint.bad('STALL')} "
+                                f"{_first_line(why, 140)}")])
+
+    def context(self, role: str, used: int, limit: int) -> None:
+        """How full this agent's context is, as a percentage of the compaction threshold.
+
+        Nothing is printed for it: it is a live gauge on the agent list, so you can see
+        compaction coming instead of wondering why it fired.
+        """
+        pct = int(used * 100 / max(1, int(limit)))
+        with self._lock:
+            if self.ctx_pct.get(role) == pct:
+                return
+            self.ctx_pct[role] = pct
+        self._emit("context", [], log=False)
 
     def compacted(self, role: str, brief: str) -> None:
         self._append(role, ChatItem(kind="compact", text=_first_line(brief, 140), style="warn",
@@ -672,8 +701,8 @@ class Dashboard:
             self.detail[role] = "aborted"
         self._append(role, ChatItem(kind="fail", text=_first_line(why, 160), style="bad",
                                    icon="✗", expanded=True))
-        self._emit("failed", [f"  {self.paint.role(role)} {self.paint.bad('FAILED')} "
-                              f"{_first_line(why, 160)}"])
+        self._emit("failed", [(f"  {self.paint.role(role)} {self.paint.bad('FAILED')} "
+                               f"{_first_line(why, 160)}")])
 
     def gates(self, results) -> None:
         parts = []
@@ -689,8 +718,8 @@ class Dashboard:
         if perfect:
             self._emit("verdict", [f"GATE VERDICT: {self.paint.ok('PERFECT')}"])
         else:
-            self._emit("verdict", [f"GATE VERDICT: {self.paint.bad('REJECTED')} "
-                                   f"{self.paint.dim(self.last_verdict)}"])
+            self._emit("verdict", [(f"GATE VERDICT: {self.paint.bad('REJECTED')} "
+                                    f"{self.paint.dim(self.last_verdict)}")])
 
     def rollback(self, sha: str, reason, discarded: int) -> None:
         lines = [self.paint.bad(f"[ROLLBACK TO GITHUB] {discarded} local change(s) discarded; "
@@ -728,25 +757,45 @@ class Dashboard:
         with self._lock:
             if key in ("q", "quit"):
                 self.stop_requested = True
-            elif key in ("esc", "escape", "left", "h", "0"):
+            elif key in ("esc", "escape", "h", "0"):
                 if self.chat_open:
                     self.chat_open = False
                     lines = self._board_lines()
-            elif key in ("up", "k") and not self.chat_open:
-                self.focus_idx = (self.focus_idx - 1) % max(1, len(self.roles))
-                lines = self._board_lines()
-            elif key in ("down", "j") and not self.chat_open:
-                self.focus_idx = (self.focus_idx + 1) % max(1, len(self.roles))
-                lines = self._board_lines()
-            elif key in ("enter", "return", "right", "l", " "):
+            elif key == "left":
+                if self.chat_open:
+                    self._switch_agent(-1)
+                    lines = self._chat_lines()
+                else:
+                    self.chat_open = False
+                    lines = self._board_lines()
+            elif key == "right":
+                if self.chat_open:
+                    self._switch_agent(1)
+                    lines = self._chat_lines()
+                else:
+                    self._open_chat()
+                    lines = self._chat_lines()
+            elif key in ("enter", "return", "l", "space", " "):
                 if self.chat_open:
                     self._toggle_cursor()
                     lines = self._chat_lines()
                 else:
-                    self.chat_open = True
-                    self.chat_cursor = max(0, len(self.transcripts.get(self._focused_role(), [])) - 1)
-                    self.chat_scroll = 0
+                    self._open_chat()
                     lines = self._chat_lines()
+            elif key in ("up", "k"):
+                if self.chat_open:
+                    self._move_cursor(-1)
+                    lines = self._chat_lines()
+                else:
+                    self.focus_idx = (self.focus_idx - 1) % max(1, len(self.roles))
+                    lines = self._board_lines()
+            elif key in ("down", "j"):
+                if self.chat_open:
+                    self._move_cursor(1)
+                    lines = self._chat_lines()
+                else:
+                    self.focus_idx = (self.focus_idx + 1) % max(1, len(self.roles))
+                    lines = self._board_lines()
             elif key in ("pgup", "pageup"):
                 self.chat_scroll = max(0, self.chat_scroll - 8)
                 lines = self._chat_lines() if self.chat_open else self._log_lines()
@@ -754,9 +803,10 @@ class Dashboard:
                 self.chat_scroll += 8
                 lines = self._chat_lines() if self.chat_open else self._log_lines()
             elif key == "v":
-                self.expanded_all = not self.expanded_all
+                self.expand_all = not self.expand_all
                 lines = self._chat_lines() if self.chat_open else self._board_lines()
             elif key == "c":
+                self.expand_all = False
                 self._collapse_all()
                 lines = self._chat_lines() if self.chat_open else self._board_lines()
             elif key == "d":
@@ -769,14 +819,28 @@ class Dashboard:
                 idx = int(key) - 1
                 if idx < len(self.roles):
                     self.focus_idx = idx
-                    self.chat_open = True
-                    self.chat_cursor = max(0, len(self.transcripts.get(self.roles[idx], [])) - 1)
-                    self.chat_scroll = 0
+                    self._open_chat()
                     lines = self._chat_lines()
             if self.curses_mode and self._curses_ok:
                 self._safe_draw()
                 return
         self._emit("key", lines, log=False)
+
+    def _open_chat(self) -> None:
+        self.chat_open = True
+        self.chat_cursor = max(0, len(self.transcripts.get(self._focused_role(), [])) - 1)
+        self.chat_scroll = 0
+
+    def _switch_agent(self, step: int) -> None:
+        self.focus_idx = (self.focus_idx + step) % max(1, len(self.roles))
+        self.chat_cursor = max(0, len(self.transcripts.get(self._focused_role(), [])) - 1)
+        self.chat_scroll = 0
+
+    def _move_cursor(self, step: int) -> None:
+        items = self.transcripts.get(self._focused_role(), [])
+        if not items:
+            return
+        self.chat_cursor = max(0, min(self.chat_cursor + step, len(items) - 1))
 
     def _toggle_cursor(self) -> None:
         items = self.transcripts.get(self._focused_role(), [])
@@ -786,7 +850,6 @@ class Dashboard:
         items[self.chat_cursor].expanded = not items[self.chat_cursor].expanded
 
     def _collapse_all(self) -> None:
-        self.expanded_all = False
         for item in self.transcripts.get(self._focused_role(), []):
             item.expanded = False
 
@@ -1109,7 +1172,7 @@ class Dashboard:
         win.erase()
         with self._lock:
             mode = "chat" if self.chat_open else "list"
-            tools = "expand all" if self.expanded_all else "collapse ok"
+            tools = "all open" if self.expand_all else "open on demand"
             diffs = "diffs on" if self.show_diffs else "diffs off"
             verdict = f" · {self.last_verdict}" if self.last_verdict else ""
             text = f" {mode} · {tools} · {diffs} · q stop{verdict}"

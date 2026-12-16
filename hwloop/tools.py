@@ -37,7 +37,7 @@ class ToolCall:
     result: str = ""
     ok: bool = True
     path: str = ""
-    diff: object | None = None
+    diff: display.Diff | None = None
 
 
 def _sha(path: Path) -> str:

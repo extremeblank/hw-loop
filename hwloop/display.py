@@ -47,16 +47,16 @@ SV_KEYWORDS = frozenset("""
 always always_comb always_ff always_latch assign begin break buf case casex casez default
 do edge else end endcase endfunction endgenerate endinterface endmodule endpackage
 endprimitive endtable endtask final for forever function generate if import initial
-inout input interface join join_any join_none localparam logic module modport negedge
+inout input interface join join_any join_none localparam module modport negedge
 nested not or output package parameter posedge primitive program pure rand randc
 repeat return rnand rnor rope rotate table task typedef union until var virtual void
-while wire assert assume cover expect
+while assert assume cover expect
 and nand nornor xor xnor x nor
 """.split())
 
 SV_TYPES = frozenset("""
 bit byte int integer longint real shortint signed unsigned supply0 supply1 time
-timeprecision tri tri1 tri0 triand trior wand wreg uwire
+timeprecision tri tri1 tri0 triand trior wand wreg uwire logic reg wire
 """.split())
 
 _LANG_BY_SUFFIX = {
@@ -101,8 +101,8 @@ def language_of(path: str) -> str | None:
 
 def tokenize(text: str, lang: str | None) -> list[tuple[str, str]]:
     """Split code into (text, token_kind) segments. Unknown languages come back plain."""
-    if not text:
-        return []
+    if not text or lang is None:
+        return [(text, PLAIN)]
     pattern = {"python": _PY_TOKEN, "systemverilog": _SV_TOKEN}.get(lang)
     if pattern is None:
         return [(text, PLAIN)]

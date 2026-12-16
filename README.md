@@ -80,9 +80,13 @@ Every rule below is enforced by the harness, not requested of the model.
   identical tool call with no file change in between) is declared stuck: the cycle is cut
   short, gates are skipped, and the loop restarts from upstream. `MAX_CYCLE_RESTARTS`
   stops the loop instead of spinning forever.
-- **Context compaction.** When an agent's context passes `CONTEXT_TOKENS`, it is emptied
-  and continued from a compacted when/where brief (via the LLM, or a deterministic
-  offline digest if `COMPACT_WITH_LLM=0`).
+- **Context compaction.** Compaction fires **only when the context is actually full**:
+  once the estimated prompt crosses `MODEL_CONTEXT_TOKENS * COMPACT_TRIGGER_PCT` (or an
+  absolute `CONTEXT_TOKENS`), or when the endpoint itself refuses the prompt as too long.
+  The context is emptied into a compacted when/where brief (via the LLM, or a
+  deterministic offline digest if `COMPACT_WITH_LLM=0`). An agent that merely repeats
+  itself is **not** compacted: that restarts the cycle from GitHub (`COMPACT_ON_STALL=1`
+  restores the old compact-a-repeating-agent behaviour).
 - **GitHub expert is short-lived.** The push agent is a separate OS process, created only
   when a push is needed and killed immediately after, so it cannot linger and keep editing.
 - **LLM preflight.** One tiny chat turn runs before any attempt is spent, so a dead
@@ -145,10 +149,11 @@ Use `--no-ui` for plain output (logs, CI, pipes).
 | Command | What it does |
 |---|---|
 | `init [--name NAME] [--description TEXT]` | Create/link the private target repo, seed the goal contract, golden testbench and starting module |
-| `run [--task TEXT] [--max-restarts N] [--repeat-max N] [--compact-lives N] [--context-tokens N] [--no-compact-llm] [--no-ui] [--quiet]` | Run cycles until `PERFECT` or halt |
+| `run [--task TEXT] [--max-restarts N] [--repeat-max N] [--model-context-tokens N] [--compact-pct N] [--context-tokens N] [--max-compactions N] [--compact-on-stall] [--no-compact-llm] [--no-ui] [--quiet]` | Run cycles until `PERFECT` or halt |
 | `gates [--attempt N]` | Run every gate once and print when/where findings |
 | `agent <role> "<task>"` | Run a single agent with full tool access |
 | `status` | Repo, branch, upstream, local diff and goal-contract summary |
+| `context` | Show when/why compaction fires and how to retune it to your model |
 | `rollback` | Discard local work, restore the latest upstream commit |
 | `push` | Wake the GitHub expert once (refuses unless the journal declares a perfect run) |
 | `selftest` | Validate gates, locks and repetition guards with **no LLM** |
@@ -177,8 +182,11 @@ variables. A gitignored `.env` in this directory is used as a fallback for
 | `REPEAT_MAX_REPEATS` | `3` | Repeats before an agent is declared stuck |
 | `REPEAT_PHRASE_WINDOW` | `2` | Phrases in the repeated block |
 | `MAX_CYCLE_RESTARTS` | `3` | Consecutive restarted cycles before giving up |
-| `CONTEXT_TOKENS` | `9000` | Context budget before compaction |
-| `COMPACT_LIVES` | `2` | `2` = normal life then one compacted life; `1` = restart immediately |
+| `CONTEXT_TOKENS` | `0` | Absolute token threshold that beats the window+percentage derivation; `0` = derive |
+| `MODEL_CONTEXT_TOKENS` | `32000` | The token window of the model behind `LLM_API_URL` |
+| `COMPACT_TRIGGER_PCT` | `80` | Compact once the context crosses this % of the model window |
+| `MAX_COMPACTIONS` | `2` | Max times one agent's context is emptied per cycle |
+| `COMPACT_ON_STALL` | `0` | `1` restores the old behaviour: also compact a repeating agent |
 | `COMPACT_MODEL` | *(agent model)* | Cheaper model used only for compaction |
 | `COMPACT_WITH_LLM` | `1` | `0` builds the compacted brief offline |
 | `SIM_TIMEOUT` / `SYNTH_TIMEOUT` / `LINT_TIMEOUT` / `SHELL_TIMEOUT` | `420`/`240`/`240`/`120` | Gate timeouts, seconds |

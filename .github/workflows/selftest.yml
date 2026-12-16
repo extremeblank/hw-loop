@@ -40,3 +40,11 @@ jobs:
 
       - name: Validate the harness
         run: python3 hwloop_cli.py selftest
+
+      - name: Unit tests (board, diffs, compaction policy, stall guard)
+        run: |
+          python3 tests/uitest.py
+          python3 tests/difftest.py
+          python3 tests/compacttest.py
+          python3 tests/stalltest.py
+          python3 tests/cursestest.py

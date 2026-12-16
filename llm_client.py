@@ -35,7 +35,7 @@ def call_llm(
     temperature: float = 0.2,
     retries: int = 3,
 ) -> str:
-    content, _ = chat(
+    turn = chat(
         [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
@@ -43,8 +43,8 @@ def call_llm(
         max_tokens=max_tokens,
         temperature=temperature,
         retries=retries,
-    )[:2]
-    return content
+    )
+    return str(turn[0])
 
 
 def chat(
@@ -150,8 +150,9 @@ def compact_context(
         + transcript
         + [{"role": "user", "content": "Write the compacted brief now. Nothing else."}]
     )
-    text, _, _ = chat(request, tools=None, max_tokens=max_tokens, temperature=0.1, model=model)
-    return text.strip()
+    turn = chat(request, tools=None, max_tokens=max_tokens, temperature=0.1, model=model)
+    # A stubbed client may return only (text, calls).
+    return str(turn[0]).strip()
 
 
 def _reasoning_of(msg: dict) -> str:

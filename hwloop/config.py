@@ -97,14 +97,25 @@ class Config:
     repeat_tool_repeats: int = 3
     # Consecutive restarted cycles before the loop gives up instead of looping forever.
     max_cycle_restarts: int = 3
-    # Context compaction (like the editor's /compact): when an agent's context is this
-    # full, or it starts repeating itself, empty it and continue from a compacted brief.
-    context_tokens: int = 9000
+    # --- context budget -------------------------------------------------------
+    # Compaction happens when the context is ACTUALLY FULL, never just because an agent
+    # repeated itself. Set MODEL_CONTEXT_TOKENS to the window of whatever model sits
+    # behind LLM_API_URL (8192, 32768, 128000, ...) and the loop compacts once the
+    # estimated usage crosses COMPACT_TRIGGER_PCT percent of it, leaving the rest of the
+    # window free for the reply that is about to be generated.
+    model_context_tokens: int = 32000
+    compact_trigger_pct: int = 80
+    # Absolute override: when > 0 it wins over the window/percentage derivation.
+    context_tokens: int = 0
+    # How many times ONE agent's context may be emptied inside a cycle.
+    max_compactions: int = 2
+    # Opt in to the old behaviour of compacting a repeating agent as well. Off by
+    # default: repetition is a thinking failure, so the cycle restarts from GitHub.
+    compact_on_stall: bool = False
     compact_keep_turns: int = 6
     compact_summary_tokens: int = 800
     compact_summary_chars: int = 3500
-    # 2 = the agent gets its normal life plus one compacted life before the cycle restarts.
-    # 1 = never compact mid-agent; go straight to a cycle restart.
+    # Only used when compact_on_stall is on: 2 = normal life then one compacted life.
     compact_lives: int = 2
     compacted_steps: int = 12
     compact_with_llm: bool = True
@@ -125,6 +136,14 @@ class Config:
         """Scratch build dir for verilator so agent trees stay clean."""
         return self.scratch_dir / "build"
 
+    @property
+    def compact_threshold(self) -> int:
+        """The estimated-token level at which an agent's context counts as full."""
+        if self.context_tokens > 0:
+            return self.context_tokens
+        pct = min(100, max(1, self.compact_trigger_pct))
+        return max(1024, self.model_context_tokens * pct // 100)
+
 
 def load_config() -> Config:
     repo = os.environ.get("TARGET_REPO")
@@ -142,7 +161,13 @@ def load_config() -> Config:
     cfg.repeat_phrase_window = _env_int("REPEAT_PHRASE_WINDOW", cfg.repeat_phrase_window)
     cfg.repeat_tool_repeats = _env_int("REPEAT_TOOL_REPEATS", cfg.repeat_tool_repeats)
     cfg.max_cycle_restarts = _env_int("MAX_CYCLE_RESTARTS", cfg.max_cycle_restarts)
+    cfg.model_context_tokens = _env_int("MODEL_CONTEXT_TOKENS", cfg.model_context_tokens)
+    cfg.compact_trigger_pct = _env_int("COMPACT_TRIGGER_PCT", cfg.compact_trigger_pct)
     cfg.context_tokens = _env_int("CONTEXT_TOKENS", cfg.context_tokens)
+    cfg.max_compactions = _env_int("MAX_COMPACTIONS", cfg.max_compactions)
+    stall_compact = os.environ.get("COMPACT_ON_STALL")
+    if stall_compact is not None:
+        cfg.compact_on_stall = stall_compact not in ("0", "false", "no")
     cfg.compact_keep_turns = _env_int("COMPACT_KEEP_TURNS", cfg.compact_keep_turns)
     cfg.compact_summary_tokens = _env_int("COMPACT_SUMMARY_TOKENS", cfg.compact_summary_tokens)
     cfg.compact_summary_chars = _env_int("COMPACT_SUMMARY_CHARS", cfg.compact_summary_chars)
