@@ -66,11 +66,15 @@ def role_of(messages):
 def stub(red_only: bool):
     """A stub with real tool-call semantics: it actually changes files via the toolkit."""
     seen: dict[str, int] = {}
+    notes_seen: dict[str, bool] = {}
 
     def fake(messages, tools=None, max_tokens=0, temperature=0.2, model=None, retries=3):
         role = role_of(messages)
         seen[role] = seen.get(role, 0) + 1
         i = seen[role]
+        user_text = " ".join(str(m.get("content", "")) for m in messages if m.get("role") == "user")
+        if "SHARED NOTES" in user_text:
+            notes_seen[role] = True
 
         if role == "implementer":
             content = BROKEN if red_only else REFERENCE
@@ -81,8 +85,14 @@ def stub(red_only: bool):
             return (f"{role} pass {i}: inspecting the controller",
                     [{"id": f"{role}{i}", "name": "read_file",
                       "arguments": {"path": "rtl/ddr4_ctrl.sv", "start_line": 1, "end_line": 40}}])
+        if i == 2 and role in ("scout", "architect", "verifier"):
+            # The scout maps, the architect plans, the verifier closes: leave the record.
+            return (f"{role} pass {i}: leaving my findings",
+                    [{"id": f"{role}{i}", "name": "update_notes",
+                      "arguments": {"text": f"{role.upper()} NOTES: line 88 needs tREFI"}}])
         return f"{role} pass {i}: nothing further to change, reporting status", []
 
+    fake.notes_seen = notes_seen
     return fake
 
 
@@ -97,11 +107,11 @@ def run(tag: str, red_only: bool, max_attempts: int):
     llm_client.chat = s
     journal = Chronicle(cfg.journal_path)
     report = run_loop(cfg, journal, ui=Dashboard(PIPELINE, enabled=False, chatter=False))
-    return cfg, repo, report, journal.read_all()
+    return cfg, repo, report, journal.read_all(), s
 
 
 # ---------------------------------------------------------------- RED
-cfg_r, repo_r, rep_r, journal_r = run("red", red_only=True, max_attempts=2)
+cfg_r, repo_r, rep_r, journal_r, stub_r = run("red", red_only=True, max_attempts=2)
 scope_lines = [ln for ln in journal_r.splitlines() if "SCOPE" in ln and "LOOP_JOURNAL" in ln]
 remote_after_red = sh("git", "show", "main:rtl/ddr4_ctrl.sv", cwd=repo_r).stdout
 
@@ -118,7 +128,7 @@ checks.append(("rolled-back work is really gone from the repo",
 checks.append(("the journal is never blamed on an agent", not scope_lines, scope_lines[:1]))
 
 # ---------------------------------------------------------------- GREEN
-cfg_g, repo_g, rep_g, journal_g = run("green", red_only=False, max_attempts=2)
+cfg_g, repo_g, rep_g, journal_g, stub_g = run("green", red_only=False, max_attempts=2)
 remote_sha = sh("git", "rev-parse", "--short", "origin/main", cwd=repo_g).stdout.strip()
 remote_rtl = sh("git", "show", "main:rtl/ddr4_ctrl.sv", cwd=repo_g).stdout
 remote_journal = sh("git", "show", "main:LOOP_JOURNAL.md", cwd=repo_g).stdout
@@ -129,6 +139,22 @@ checks.append(("perfect work was pushed and the remote has it",
                f"local={rep_g.sha} remote={remote_sha}"))
 checks.append(("the remote holds the corrected RTL", REFERENCE in remote_rtl, ""))
 checks.append(("the journal is published on the remote too", "GOAL ACHIEVED" in remote_journal, ""))
+
+# shared working notes: created per attempt, injected into every agent's prompt
+checks.append(("notes.md was created with the attempt header",
+               (repo_g / "notes.md").exists()
+               and "# hw-loop attempt 1" in (repo_g / "notes.md").read_text(encoding="utf-8"),
+               ""))
+checks.append(("agents received the shared notes in their prompts",
+               all(stub_g.notes_seen.get(role) for role in ("architect", "implementer", "verifier")),
+               f"notes_seen={stub_g.notes_seen}"))
+checks.append(("scout/architect/verifier left notes via update_notes",
+               all(role.upper() + " NOTES: line 88 needs tREFI"
+                   in (repo_g / "notes.md").read_text(encoding="utf-8")
+                   for role in ("SCOUT", "ARCHITECT", "VERIFIER")),
+               ""))
+checks.append(("notes.md was never committed as design work",
+               "notes.md" not in sh("git", "ls-files", cwd=repo_g).stdout, ""))
 
 print("=== RESULT ===")
 print(f"red  : achieved={rep_r.achieved} attempts={rep_r.attempts} reason={rep_r.reason}")
