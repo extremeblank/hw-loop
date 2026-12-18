@@ -191,6 +191,9 @@ def cmd_context(cfg, args) -> int:
         path = brief_path(cfg, role)
         size = "(none)" if not path.is_file() else f"{path.stat().st_size} bytes"
         print(f"  {role:<14} {size}")
+    notes = cfg.shared_notes
+    print(f"  {'shared notes':<14} {'(reset each attempt)' if notes.exists() else '(created at run start)'} "
+          f"- every agent appends with update_notes")
     return 0
 
 
@@ -373,14 +376,46 @@ def cmd_selftest(cfg, args) -> int:
                     used >= limit and pct >= 100 and limit == chat_cfg.compact_threshold,
                     f"used={used} limit={limit} pct={pct}"))
 
-    # the harness's own journal must never be blamed on an agent
+    # the harness's own journal and the shared notes must never be blamed on an agent
     from hwloop.orchestrator import _scope_findings
 
     scope = _scope_findings(good_cfg, 1, ["rtl/ddr4_ctrl.sv", good_cfg.journal_name,
                                           "events.jsonl", "notes.md"])
     flagged = [f.file for f in scope]
-    results.append(("the journal is not an agent scope violation",
-                    flagged == ["notes.md"], f"flagged={flagged}"))
+    results.append(("the journal and shared notes are not agent scope violations",
+                    flagged == [], f"flagged={flagged}"))
+
+    # skills are wired into the system prompts, and the shared-notes rule is present
+    from hwloop.roster import system_prompt
+    from hwloop.config import Config as _Config
+
+    skills_cfg = _Config()
+    scout_prompt = system_prompt("scout", skills_cfg)
+    results.append(("the scout skill is embedded in its system prompt",
+                    "SCOUT MAP" in scout_prompt and "YOUR SKILL" in scout_prompt, ""))
+    results.append(("every role knows notes.md is the shared memory",
+                    "notes.md is your shared memory" in scout_prompt, ""))
+
+    # update_notes is the one file every agent may write; it must not count as a
+    # design write (the 0-changes nudge must still fire for an agent that only wrote notes)
+    from hwloop.tools import ToolKit
+    from hwloop.journal import Chronicle as _Chronicle
+
+    notes_work = work / "notes_repo"
+    notes_work.mkdir(parents=True, exist_ok=True)
+    notes_cfg = _Config()
+    notes_cfg.repo_dir = notes_work
+    kit = ToolKit(notes_cfg, _Chronicle(notes_work / "LOOP_JOURNAL.md"), "scout", 1,
+                  ["read_file", "update_notes"])
+    kit.execute("update_notes", {"text": "SCOUT MAP\n- rtl/ddr4_ctrl.sv implements the controller"})
+    notes_ok = (
+        notes_work.joinpath("notes.md").is_file()
+        and "SCOUT MAP" in notes_work.joinpath("notes.md").read_text(encoding="utf-8")
+        and "notes.md" not in kit.writes
+        and len(kit.calls) == 1
+    )
+    results.append(("update_notes writes notes.md without counting as a design write",
+                    notes_ok, ""))
 
     # the repetition guard must not punish an agent that re-edits the same file, which
     # is the normal way to converge on a fix

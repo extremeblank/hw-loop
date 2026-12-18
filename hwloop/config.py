@@ -48,7 +48,12 @@ AUDIT_IGNORE: tuple[str, ...] = (
 
 # Files the harness itself writes during a run. They are dirty by definition, so they
 # must never be reported as an agent violating its scope.
-HARNESS_BOOKKEEPING: tuple[str, ...] = ("events.jsonl",)
+HARNESS_BOOKKEEPING: tuple[str, ...] = ("events.jsonl", ".gitignore")
+
+# The agents' shared working notes: the one file every agent may write, and the one
+# file that is reset at the start of every attempt. It is gitignored so it can never
+# be committed as "design work" and disappears with `git clean` on a rollback.
+SHARED_NOTES_NAME = "notes.md"
 
 # Markers that prove an agent tried to defeat a gate instead of fixing the design.
 WORKAROUND_TOKENS: tuple[str, ...] = (
@@ -86,6 +91,7 @@ class Config:
     spec_md: Path = PROJECT_ROOT / "goals" / "DDR4_16GB_3200.md"
     skills_dir: Path = PROJECT_ROOT / "skills"
     journal_name: str = "LOOP_JOURNAL.md"
+    shared_notes_name: str = SHARED_NOTES_NAME
     branch: str = "main"
     remote_name: str = "origin"
     max_attempts: int = 6
@@ -130,6 +136,10 @@ class Config:
     @property
     def journal_path(self) -> Path:
         return self.repo_dir / self.journal_name
+
+    @property
+    def shared_notes(self) -> Path:
+        return self.repo_dir / self.shared_notes_name
 
     @property
     def build_dir(self) -> Path:
@@ -197,6 +207,11 @@ def repo_relative(cfg: Config, path: Path) -> str:
 
 def is_denied(rel: str) -> bool:
     return any(rel == p.rstrip("/") or rel.startswith(p) for p in AGENT_WRITE_DENY)
+
+
+def is_shared_notes(cfg: Config, rel: str) -> bool:
+    """The agents' collaboration file. It is writable, gitignored, and never a violation."""
+    return rel == cfg.shared_notes_name
 
 
 def is_ignored(rel: str) -> bool:

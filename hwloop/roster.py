@@ -7,13 +7,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-VIEW = ["read_file", "list_dir", "find_files", "grep", "run_gates", "journal_read"]
+VIEW = ["read_file", "list_dir", "find_files", "grep", "run_gates", "journal_read", "update_notes"]
 MAKE = VIEW + ["write_file", "edit_file", "make_dir", "move_path", "delete_path", "run_shell"]
 
 COMMON_RULES = """GROUND RULES (non-negotiable):
 - You work inside ONE repository. Use the tools; do not describe changes, make them.
 - rtl/ and src/ are yours. tb/, goals/, GOAL.md and LOOP_JOURNAL.md are LOCKED: touching
   them voids your work and triggers a rollback to the latest GitHub commit.
+- notes.md is your shared memory: every agent writes its findings there with update_notes
+  (file:line, cycle, decision). The next agent starts from notes.md, so never restate it
+  and never re-read what it already recorded. You may read it with read_file at any time.
 - Never silence a tool: no `verilator lint_off`, no -Wno-*, no TODO/placeholder/stub code.
   Fix the cause at the exact file:line the gate names.
 - Every failure handed to you says WHEN (attempt + cycle) and WHERE (file:line). Fix that
@@ -142,12 +145,17 @@ def spec_for(role: str) -> AgentSpec:
 
 def system_prompt(role: str, cfg) -> str:
     spec = spec_for(role)
+    from skill_loader import load_skill
+
+    skill = load_skill(role)
+    skill_section = f"\n## YOUR SKILL (domain knowledge + working method)\n{skill}\n" if skill else ""
     return (
         f"You are the {role} in a hardware agent loop that must finish "
         f"a correct DDR4-3200 16 GiB controller.\n\n"
         f"YOUR JOB: {spec.goal}\n\n"
         f"Target repo: {cfg.repo_dir}\n"
         f"Ending point contract: read goals/goal.json and goals/DDR4_16GB_3200.md with read_file "
-        f"if you need exact numbers.\n\n"
+        f"if you need exact numbers.\n"
+        f"{skill_section}\n"
         f"{COMMON_RULES}"
     )

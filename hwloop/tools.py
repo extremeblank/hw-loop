@@ -251,6 +251,25 @@ class ToolKit:
                     },
                 },
             },
+            "update_notes": {
+                "type": "function",
+                "function": {
+                    "name": "update_notes",
+                    "description": "Append to the shared notes.md that every agent reads before working. "
+                                   "Record file:line, cycle and decisions meticulously so the next "
+                                   "agent does not re-read the codebase. Collaboration, not design.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "text": {"type": "string",
+                                     "description": "markdown section to append, e.g. a numbered list"},
+                            "append": {"type": "boolean",
+                                        "description": "true = append (default), false = overwrite"},
+                        },
+                        "required": ["text"],
+                    },
+                },
+            },
         }
         return [all_schemas[n] for n in self.allowed if n in all_schemas]
 
@@ -466,6 +485,23 @@ class ToolKit:
 
     def _t_journal_read(self, lines: int | None = None) -> str:
         return self.journal.tail(int(lines or 120))
+
+    def _t_update_notes(self, text: str, append: bool = True) -> str:
+        """Append to the shared notes.md. Collaboration, never counted as a design write."""
+        if not isinstance(text, str) or not text.strip():
+            raise ToolError("text must be a non-empty string")
+        path = self.cfg.shared_notes
+        rel = cfgmod.repo_relative(self.cfg, path)
+        if not rel:
+            raise ToolError("the shared notes file must live inside the repo")
+        section = f"\n\n## {self.role}\n{text.strip()}\n"
+        if append and path.exists():
+            body = path.read_text(encoding="utf-8") + section
+        else:
+            body = f"# hw-loop shared working notes\n{section}"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body, encoding="utf-8")
+        return f"notes updated by {self.role} ({len(text.strip())} chars)"
 
     # ------------------------------------------------------------------ audit
     def snapshot_locked(self) -> dict[str, str]:

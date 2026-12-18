@@ -80,6 +80,18 @@ Every rule below is enforced by the harness, not requested of the model.
   identical tool call with no file change in between) is declared stuck: the cycle is cut
   short, gates are skipped, and the loop restarts from upstream. `MAX_CYCLE_RESTARTS`
   stops the loop instead of spinning forever.
+- **Shared working notes (`notes.md`).** Every agent has the same job: leave the next one
+  a meticulous record. Scout opens `notes.md` with the repo map (module inventory, every
+  timing constant the testbench enforces, each finding at its `file:line`/cycle), architect
+  adds the numbered plan, implementer logs every edit, verifier closes it with the findings
+  contract. The file is injected into every agent's prompt, reset at the start of each
+  attempt, gitignored (never committed as design work), and disappears with the rollback.
+- **Skills.** Each role has a real skill sheet (`skills/<role>.md`) embedded in its system
+  prompt: the DDR4-3200 16 GiB timing contract (CL=22, RC=75, RFC=368, TREFI=6240, ...)
+  plus the working method for that role.
+- **No-edit nudge.** A role with write tools that finishes with **0 file changes** is not
+  done: the harness pushes it up to twice to actually edit `rtl/` instead of accepting a
+  text-only result.
 - **Context compaction.** Compaction fires **only when the context is actually full**:
   once the estimated prompt crosses `MODEL_CONTEXT_TOKENS * COMPACT_TRIGGER_PCT` (or an
   absolute `CONTEXT_TOKENS`), or when the endpoint itself refuses the prompt as too long.

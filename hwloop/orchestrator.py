@@ -22,7 +22,10 @@ PIPELINE = ["scout", "architect", "implementer", "build_fixer", "sim_debugger", 
 DEFAULT_TASK = (
     "Make rtl/ddr4_ctrl.sv a correct controller for a single-rank 16 GiB DDR4-3200 (CL22) "
     "module so that every gate passes: lint with zero warnings, the golden acceptance "
-    "testbench, synthesis with no latches, and the goal contract."
+    "testbench, synthesis with no latches, and the goal contract. "
+    "Work as a team through notes.md: append your findings (file:line, cycle, decision) "
+    "with update_notes before finishing, and always pick up from what notes.md already "
+    "records instead of re-reading the codebase."
 )
 
 
@@ -93,7 +96,7 @@ def seed_target_repo(cfg, journal: Chronicle) -> list[str]:
         "GOAL.md": cfg.spec_md.read_text(encoding="utf-8"),
         "goals/goal.json": cfg.goal_json.read_text(encoding="utf-8"),
         "goals/ACCEPTANCE_PROTOCOL.md": (cfg.goals_dir / "ACCEPTANCE_PROTOCOL.md").read_text(encoding="utf-8"),
-        ".gitignore": "obj_dir/\n__pycache__/\n*.pyc\n.scratch/\n",
+        ".gitignore": "obj_dir/\n__pycache__/\n*.pyc\n.scratch/\nnotes.md\n",
     }
     written = git_ops.seed_repo(cfg, files)
     journal.agent("harness", "seeded", ", ".join(written))
@@ -103,7 +106,7 @@ def seed_target_repo(cfg, journal: Chronicle) -> list[str]:
 def _scope_findings(cfg, attempt: int, touched: list[str]) -> list[Finding]:
     out: list[Finding] = []
     for rel in touched:
-        if cfgmod.is_ignored(rel) or cfgmod.is_harness_written(cfg, rel):
+        if cfgmod.is_ignored(rel) or cfgmod.is_harness_written(cfg, rel) or cfgmod.is_shared_notes(cfg, rel):
             continue
         if cfgmod.is_denied(rel):
             out.append(Finding(
@@ -120,6 +123,35 @@ def _scope_findings(cfg, attempt: int, touched: list[str]) -> list[Finding]:
     return out
 
 
+def _ensure_notes_ignored(cfg) -> None:
+    """notes.md must never be committed as design work, so it is gitignored."""
+    path = cfg.repo_dir / ".gitignore"
+    if not path.exists():
+        return
+    text = path.read_text(encoding="utf-8")
+    if cfg.shared_notes_name not in text:
+        path.write_text(text.rstrip() + f"\n{cfg.shared_notes_name}\n", encoding="utf-8")
+
+
+def _reset_shared_notes(cfg, attempt: int) -> None:
+    """Fresh notes.md every attempt: the previous attempt's notes died with the rollback."""
+    _ensure_notes_ignored(cfg)
+    header = (
+        f"# hw-loop attempt {attempt} — shared working notes\n\n"
+        "Every agent appends its findings here with `update_notes` (file:line, cycle, "
+        "decision). The next agent starts from this file and does NOT re-read what is "
+        "already recorded. Scout opens it with the repo map, verifier closes it with "
+        "the findings contract.\n"
+    )
+    cfg.shared_notes.write_text(header, encoding="utf-8")
+
+
+def _read_shared_notes(cfg) -> str:
+    if not cfg.shared_notes.is_file():
+        return ""
+    return cfg.shared_notes.read_text(encoding="utf-8")
+
+
 def run_attempt(cfg, journal: Chronicle, attempt: int, task: str,
                 prior_feedback: str, ui=None) -> AttemptReport:
     # 1. Always start from what GitHub has.
@@ -130,6 +162,10 @@ def run_attempt(cfg, journal: Chronicle, attempt: int, task: str,
         ui.attempt(attempt, cfg.max_attempts, task, upstream)
 
     snapshot = _locked_snapshot(cfg, journal)
+
+    # Fresh shared memory for this attempt, then pass it to every agent so each one
+    # starts from the meticulous record instead of re-reading the codebase.
+    _reset_shared_notes(cfg, attempt)
 
     context = prior_feedback
     history: list[str] = []
@@ -143,7 +179,7 @@ def run_attempt(cfg, journal: Chronicle, attempt: int, task: str,
         if ui is not None:
             ui.begin(role)
         outcome = run_agent(role, cfg, journal, attempt, task, context=context,
-                            history=history, ui=ui)
+                            history=history, notes=_read_shared_notes(cfg), ui=ui)
         if not outcome.restarted:
             journal.agent(role, "finished", outcome.brief())
         if ui is not None:

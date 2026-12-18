@@ -72,13 +72,19 @@ def _save_brief(cfg, role: str, summary: str) -> None:
 
 
 def run_agent(role: str, cfg, journal, attempt: int, task: str,
-              context: str = "", history: list[str] | None = None, ui=None) -> AgentOutcome:
+              context: str = "", history: list[str] | None = None, notes: str = "",
+              ui=None) -> AgentOutcome:
     spec = roster.spec_for(role)
     kit = ToolKit(cfg, journal, role, attempt, spec.tools)
     system = roster.system_prompt(role, cfg)
+    can_write = any(tool in MUTATING_TOOLS for tool in spec.tools)
 
     def build_messages(compacted_brief: str) -> list[dict]:
         user = f"TASK: {task}\n"
+        if notes:
+            user += ("\nSHARED NOTES (the meticulous record from the agents before you. It is "
+                     "the contract: use it, extend it with update_notes, and do NOT re-read what "
+                     "it already records):\n" + notes[-6000:] + "\n")
         if context:
             user += f"\nCONTEXT (prior gate findings and prior agent notes):\n{context[-6000:]}\n"
         if history:
@@ -110,6 +116,7 @@ def run_agent(role: str, cfg, journal, attempt: int, task: str,
         def drive(msgs: list[dict], steps_budget: int, det: RepetitionDetector):
             """Run one life of the agent. Returns (report, steps, stall | None | 'llm-down')."""
             nonlocal report, compactions
+            nudges = 0
 
             def empty_context(reason: str) -> bool:
                 """Empty this context into a brief. False when it has none left."""
@@ -124,8 +131,25 @@ def run_agent(role: str, cfg, journal, attempt: int, task: str,
                     ui.compacted(role, comp.brief())
                 return True
 
+            def nudge_to_write() -> bool:
+                """A write-capable agent that changed 0 design files is not done: push it."""
+                nonlocal nudges, steps_budget
+                if not (can_write and not kit.writes and nudges < 2):
+                    return False
+                nudges += 1
+                steps_budget += 3
+                msgs.append({
+                    "role": "user",
+                    "content": (f"You are the {role} and you made 0 file changes under rtl/. "
+                                "The loop only advances when a design file actually changes. "
+                                "Pick one gate finding, read the code it names, and use "
+                                "write_file/edit_file on rtl/ right now."),
+                })
+                return True
+
             steps = 0
-            for steps in range(1, steps_budget + 1):
+            while steps < steps_budget:
+                steps += 1
                 used, limit, _pct = context_usage(msgs, cfg)
                 if ui is not None and hasattr(ui, "context"):
                     ui.context(role, used, limit)
@@ -182,6 +206,8 @@ def run_agent(role: str, cfg, journal, attempt: int, task: str,
                                     "Use a tool now or state the blocker."),
                     })
                     if steps >= steps_budget - 1:
+                        if nudge_to_write():
+                            continue
                         break
                     continue
 
@@ -219,6 +245,11 @@ def run_agent(role: str, cfg, journal, attempt: int, task: str,
                 # Anything that changed the repo makes re-reading or re-running legitimate.
                 if mutated:
                     det.note_progress()
+
+                # A role with write tools that finished without changing a design file has
+                # not done its job: push it (bounded) instead of accepting the result.
+                if nudge_to_write():
+                    continue
 
             return report, steps, None
 
