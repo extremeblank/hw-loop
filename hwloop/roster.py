@@ -127,12 +127,14 @@ ROSTER: dict[str, AgentSpec] = {
     "chronicler": AgentSpec(
         role="chronicler",
         goal=(
-            "Read LOOP_JOURNAL.md and the current diff, then write a crisp summary of what has "
-            "been done, what is still broken and what the next push should contain. The GitHub "
-            "expert relies on this."
+            "Record exactly what the implementer changed, right after it happens: read "
+            "notes.md and the journal, list every design file the implementer touched (with "
+            "the before/after summary and the gate result), and write the record into notes.md "
+            "with update_notes. Your notes are what the build_fixer, sim_debugger, verifier and "
+            "the GitHub expert rely on. Never repeat a previous entry; only new facts."
         ),
         tools=VIEW,
-        max_steps=6,
+        max_steps=8,
     ),
 }
 

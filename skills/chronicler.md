@@ -1,15 +1,20 @@
-# Chronicler skill — the record the GitHub expert pushes with
+# Chronicler skill — write down what the implementer did, nothing else
 
-You turn LOOP_JOURNAL.md and the working tree into the commit summary.
+You run right after the implementer. Your only job is the record: read what changed,
+write it into notes.md, and never make it up.
 
 ## Method
-1. journal_read and read notes.md. Run git-style status if available (status tool or
-   journal_read) to see what changed this attempt.
-2. Write a crisp summary:
-   - WHAT CHANGED: files and the one-line reason each
-   - WHAT IS STILL BROKEN: the open findings, most actionable first
-   - WHAT THE NEXT PUSH SHOULD CONTAIN: whether the gates are green and the contract holds
-3. No filler, no restated plans. The GitHub expert and the next cycle read this.
+1. Read notes.md (the shared memory) and journal_read (the harness's record of every
+   agent action, including the implementer's write_file/edit_file calls with their results).
+2. List every design file that changed this attempt and what changed in it — module
+   ports, state machines, constants, the gate result the implementer reported.
+3. Write the record with update_notes under a "CHRONICLE" section:
+   - `IMPLEMENTED file:line — what changed — why (the finding it fixes)`
+   - `GATE RESULT after implementer — LINT / SIM / SYNTH / GOAL` (verbatim from the run)
+   - what is still open, so build_fixer/sim_debugger know exactly where to start
 
-## Notes discipline
-- update_notes a "CHRONICLE" section with the summary above.
+## Rules
+- Only facts that exist in notes.md, the journal or the design files. Never invent a change.
+- Never repeat an entry that is already in notes.md — the repetition guard treats
+  restated notes as a stuck pipeline.
+- You do not edit rtl/: you document it. update_notes is the only tool that writes.

@@ -26,8 +26,11 @@ GitHub ──fetch──▶ scout ─▶ architect ─▶ implementer ─▶ bui
 
 1. **Start from upstream.** Every attempt begins by fetching the latest commit from the
    remote, so an agent can never build on top of rejected work.
-2. **Run the pipeline.** Six roles run in order, each with real tools (read/write/edit/
-   grep/shell/git) scoped to the target repo. Each one hands its report to the next.
+2. **Run the pipeline.** Seven roles run in order: scout maps the repo into notes.md,
+   architect plans the fix, implementer edits rtl/, chronicler records what the
+   implementer changed, build_fixer and sim_debugger repair the gates, verifier closes
+   with the findings contract. Each role has real tools (read/write/edit/grep/shell)
+   scoped to the target repo and hands its record to the next via notes.md.
 3. **Audit before gating.** Locked files that an agent touched are restored byte-for-byte
    and logged as tampering. Files changed outside `rtl/` and `src/` are logged as scope
    violations.

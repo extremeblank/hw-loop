@@ -396,6 +396,22 @@ def cmd_selftest(cfg, args) -> int:
     results.append(("every role knows notes.md is the shared memory",
                     "notes.md is your shared memory" in scout_prompt, ""))
 
+    # the chronicler: a new pipeline member that records what the implementer did
+    from hwloop.orchestrator import PIPELINE as _PIPELINE
+    from hwloop.roster import ROSTER as _ROSTER
+
+    results.append(("the chronicler runs right after the implementer",
+                    _PIPELINE.index("chronicler") == _PIPELINE.index("implementer") + 1,
+                    f"pipeline={_PIPELINE}"))
+    chronicler_tools = _ROSTER["chronicler"].tools
+    results.append(("the chronicler can write notes.md but never rtl/",
+                    "update_notes" in chronicler_tools
+                    and "write_file" not in chronicler_tools
+                    and "edit_file" not in chronicler_tools, ""))
+    chronicler_prompt = system_prompt("chronicler", skills_cfg)
+    results.append(("the chronicler skill says to record the implementer's changes",
+                    "what the implementer changed" in chronicler_prompt, ""))
+
     # update_notes is the one file every agent may write; it must not count as a
     # design write (the 0-changes nudge must still fire for an agent that only wrote notes)
     from hwloop.tools import ToolKit

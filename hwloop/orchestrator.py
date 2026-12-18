@@ -16,8 +16,8 @@ from hwloop.goal import check_goal
 from hwloop.journal import Chronicle
 from hwloop.repetition import RepetitionDetector
 
-# One pass per attempt: gather -> plan -> build -> repair -> verify.
-PIPELINE = ["scout", "architect", "implementer", "build_fixer", "sim_debugger", "verifier"]
+# One pass per attempt: gather -> plan -> build -> record -> repair -> verify.
+PIPELINE = ["scout", "architect", "implementer", "chronicler", "build_fixer", "sim_debugger", "verifier"]
 
 DEFAULT_TASK = (
     "Make rtl/ddr4_ctrl.sv a correct controller for a single-rank 16 GiB DDR4-3200 (CL22) "

@@ -81,6 +81,13 @@ def stub(red_only: bool):
             return (f"implementer pass {i}: rewriting rtl/ddr4_ctrl.sv",
                     [{"id": f"i{i}", "name": "write_file",
                       "arguments": {"path": "rtl/ddr4_ctrl.sv", "content": content}}])
+        if role == "chronicler":
+            # The chronicler records what the implementer just did. Vary the note text so
+            # the identical-tool-call guard does not mistake a genuine record for a stall.
+            return (f"chronicler pass {i}: recording the implementer's change",
+                    [{"id": f"c{i}", "name": "update_notes",
+                      "arguments": {"text": f"CHRONICLE: implementer rewrote rtl/ddr4_ctrl.sv "
+                                              f"(write_file, 10004 chars) - record {i}"}}])
         if i == 1:
             return (f"{role} pass {i}: inspecting the controller",
                     [{"id": f"{role}{i}", "name": "read_file",
@@ -92,8 +99,7 @@ def stub(red_only: bool):
                       "arguments": {"text": f"{role.upper()} NOTES: line 88 needs tREFI"}}])
         return f"{role} pass {i}: nothing further to change, reporting status", []
 
-    fake.notes_seen = notes_seen
-    return fake
+    return fake, notes_seen
 
 
 checks = []
@@ -102,16 +108,16 @@ checks = []
 def run(tag: str, red_only: bool, max_attempts: int):
     cfg, repo = make_repo(tag)
     cfg.max_attempts = max_attempts
-    s = stub(red_only)
+    s, notes_seen = stub(red_only)
     agent_runtime.chat = s
     llm_client.chat = s
     journal = Chronicle(cfg.journal_path)
     report = run_loop(cfg, journal, ui=Dashboard(PIPELINE, enabled=False, chatter=False))
-    return cfg, repo, report, journal.read_all(), s
+    return cfg, repo, report, journal.read_all(), notes_seen
 
 
 # ---------------------------------------------------------------- RED
-cfg_r, repo_r, rep_r, journal_r, stub_r = run("red", red_only=True, max_attempts=2)
+cfg_r, repo_r, rep_r, journal_r, notes_r = run("red", red_only=True, max_attempts=2)
 scope_lines = [ln for ln in journal_r.splitlines() if "SCOPE" in ln and "LOOP_JOURNAL" in ln]
 remote_after_red = sh("git", "show", "main:rtl/ddr4_ctrl.sv", cwd=repo_r).stdout
 
@@ -128,7 +134,7 @@ checks.append(("rolled-back work is really gone from the repo",
 checks.append(("the journal is never blamed on an agent", not scope_lines, scope_lines[:1]))
 
 # ---------------------------------------------------------------- GREEN
-cfg_g, repo_g, rep_g, journal_g, stub_g = run("green", red_only=False, max_attempts=2)
+cfg_g, repo_g, rep_g, journal_g, notes_g = run("green", red_only=False, max_attempts=2)
 remote_sha = sh("git", "rev-parse", "--short", "origin/main", cwd=repo_g).stdout.strip()
 remote_rtl = sh("git", "show", "main:rtl/ddr4_ctrl.sv", cwd=repo_g).stdout
 remote_journal = sh("git", "show", "main:LOOP_JOURNAL.md", cwd=repo_g).stdout
@@ -146,12 +152,19 @@ checks.append(("notes.md was created with the attempt header",
                and "# hw-loop attempt 1" in (repo_g / "notes.md").read_text(encoding="utf-8"),
                ""))
 checks.append(("agents received the shared notes in their prompts",
-               all(stub_g.notes_seen.get(role) for role in ("architect", "implementer", "verifier")),
-               f"notes_seen={stub_g.notes_seen}"))
+               all(notes_g.get(role) for role in
+                   ("architect", "implementer", "chronicler", "verifier")),
+               f"notes_seen={notes_g}"))
 checks.append(("scout/architect/verifier left notes via update_notes",
                all(role.upper() + " NOTES: line 88 needs tREFI"
                    in (repo_g / "notes.md").read_text(encoding="utf-8")
                    for role in ("SCOUT", "ARCHITECT", "VERIFIER")),
+               ""))
+checks.append(("the chronicler ran right after the implementer",
+               "[chronicler]" in journal_g, ""))
+checks.append(("the chronicler recorded what the implementer did in notes.md",
+               "CHRONICLE: implementer rewrote rtl/ddr4_ctrl.sv"
+               in (repo_g / "notes.md").read_text(encoding="utf-8"),
                ""))
 checks.append(("notes.md was never committed as design work",
                "notes.md" not in sh("git", "ls-files", cwd=repo_g).stdout, ""))
