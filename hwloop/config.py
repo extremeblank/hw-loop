@@ -113,8 +113,12 @@ class Config:
     compact_trigger_pct: int = 80
     # Absolute override: when > 0 it wins over the window/percentage derivation.
     context_tokens: int = 0
-    # How many times ONE agent's context may be emptied inside a cycle.
+    # How many times one agent's context may be emptied inside a cycle.
     max_compactions: int = 2
+    # Same-attempt surgical repair: after the pipeline, if the gates still fail, a
+    # dedicated editor gets the exact findings and tries once per round before the
+    # work is rolled back. 0 = throw the work away right after the first gate run.
+    editor_rounds: int = 1
     # Opt in to the old behaviour of compacting a repeating agent as well. Off by
     # default: repetition is a thinking failure, so the cycle restarts from GitHub.
     compact_on_stall: bool = False
@@ -175,6 +179,7 @@ def load_config() -> Config:
     cfg.compact_trigger_pct = _env_int("COMPACT_TRIGGER_PCT", cfg.compact_trigger_pct)
     cfg.context_tokens = _env_int("CONTEXT_TOKENS", cfg.context_tokens)
     cfg.max_compactions = _env_int("MAX_COMPACTIONS", cfg.max_compactions)
+    cfg.editor_rounds = _env_int("EDITOR_ROUNDS", cfg.editor_rounds)
     stall_compact = os.environ.get("COMPACT_ON_STALL")
     if stall_compact is not None:
         cfg.compact_on_stall = stall_compact not in ("0", "false", "no")

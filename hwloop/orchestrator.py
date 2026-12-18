@@ -134,14 +134,21 @@ def _ensure_notes_ignored(cfg) -> None:
 
 
 def _reset_shared_notes(cfg, attempt: int) -> None:
-    """Fresh notes.md every attempt: the previous attempt's notes died with the rollback."""
+    """Fresh notes.md every attempt: the previous attempt's notes died with the rollback.
+
+    The harness seeds the header with the extracted contract and the testbench's own
+    rules, so agents start from facts instead of re-reading the whole spec and tb.
+    """
     _ensure_notes_ignored(cfg)
+    from hwloop.contract import contract_section
+
     header = (
-        f"# hw-loop attempt {attempt} — shared working notes\n\n"
+        f"# hw-loop attempt {attempt} - shared working notes\n\n"
         "Every agent appends its findings here with `update_notes` (file:line, cycle, "
         "decision). The next agent starts from this file and does NOT re-read what is "
         "already recorded. Scout opens it with the repo map, verifier closes it with "
-        "the findings contract.\n"
+        "the findings contract.\n\n"
+        f"{contract_section(cfg)}\n"
     )
     cfg.shared_notes.write_text(header, encoding="utf-8")
 
@@ -227,36 +234,68 @@ def run_attempt(cfg, journal: Chronicle, attempt: int, task: str,
             journal.agent("harness", "cycle cut short", loop_signal.render())
             break
 
-    # 2. Locked-file tamper audit.
-    tampered = _restore_locked(cfg, journal, snapshot)
-    report.tamper_findings = [
-        Finding(stage="TAMPER", attempt=attempt, file=rel,
-                message="harness-locked file was modified and has been restored",
-                fix_hint="never edit tb/, goals/, GOAL.md or the journal")
-        for rel in tampered
-    ]
-
-    # 3. Scope audit. Files the harness itself just restored are not agent edits.
-    restored = set(tampered)
-    touched = [rel for rel in git_ops.status(cfg).dirty if rel not in restored]
-    report.scope_findings = _scope_findings(cfg, attempt, touched)
-
-    # 4. Gates. Skipped when the cycle was cut short: the work is thrown away anyway,
-    #    so running a full simulation would only waste time before the restart.
+    # 2-4. Audit, gate and repair in rounds. The pipeline result is gated; if it is not
+    # PERFECT and editor_rounds > 0, a dedicated editor gets the exact findings and tries
+    # one surgical fix per round before the whole attempt is rolled back. The locked-file
+    # and scope audits re-run before every gate verdict, so a tampered file can never buy
+    # a fake pass. When the cycle was cut short, gates are skipped entirely: the work is
+    # thrown away anyway.
     if not report.restarted:
-        results, _goal_report = run_all_gates(cfg, attempt)
-        report.gate_findings = all_findings(results)
-        for r in results:
-            journal.gate(r.stage, r.passed, r.findings)
+        report.tamper_findings = []
+        report.scope_findings = []
+        for _round in range(max(1, cfg.editor_rounds + 1)):
+            tampered = _restore_locked(cfg, journal, snapshot)
+            report.tamper_findings.extend(
+                Finding(stage="TAMPER", attempt=attempt, file=rel,
+                        message="harness-locked file was modified and has been restored",
+                        fix_hint="never edit tb/, goals/, GOAL.md or the journal")
+                for rel in tampered
+            )
+            restored = set(tampered)
+            touched = [rel for rel in git_ops.status(cfg).dirty if rel not in restored]
+            report.scope_findings.extend(_scope_findings(cfg, attempt, touched))
 
-        perfect, reasons = perfection(results)
-        perfect = perfect and not report.tamper_findings and not report.scope_findings
-        report.perfect = perfect
-        if ui is not None:
-            ui.gates(results)
-            ui.verdict(perfect, "; ".join(reasons))
-        journal.agent("harness", "gate verdict", "PERFECT" if perfect else "; ".join(reasons))
+            results, _goal_report = run_all_gates(cfg, attempt)
+            report.gate_findings = all_findings(results)
+            for r in results:
+                journal.gate(r.stage, r.passed, r.findings)
+
+            perfect, reasons = perfection(results)
+            perfect = perfect and not report.tamper_findings and not report.scope_findings
+            report.perfect = perfect
+            if ui is not None:
+                ui.gates(results)
+                ui.verdict(perfect, "; ".join(reasons))
+            journal.agent("harness", "gate verdict", "PERFECT" if perfect else "; ".join(reasons))
+            if perfect or _round >= cfg.editor_rounds:
+                break
+
+            # One surgical repair chance with the exact findings, before the rollback.
+            repair = run_agent("editor", cfg, journal, attempt, task,
+                               context=feedback_text(report.gate_findings),
+                               notes=_read_shared_notes(cfg), ui=ui)
+            journal.agent("editor", f"repair round {_round + 1}", repair.brief())
+            if repair.restarted:
+                if ui is not None:
+                    ui.stalled("editor", repair.stall)
+                else:
+                    print(f"  [{attempt}] editor round {_round + 1} STALLED: {repair.stall[:200]}")
+                break
+            if ui is not None:
+                ui.finish("editor", repair.brief())
+            else:
+                print(f"  [{attempt}] editor round {_round + 1}: {repair.brief()}")
     else:
+        tampered = _restore_locked(cfg, journal, snapshot)
+        report.tamper_findings = [
+            Finding(stage="TAMPER", attempt=attempt, file=rel,
+                    message="harness-locked file was modified and has been restored",
+                    fix_hint="never edit tb/, goals/, GOAL.md or the journal")
+            for rel in tampered
+        ]
+        restored = set(tampered)
+        touched = [rel for rel in git_ops.status(cfg).dirty if rel not in restored]
+        report.scope_findings = _scope_findings(cfg, attempt, touched)
         journal.agent("harness", "gate verdict", "SKIPPED (cycle restarted)")
     return report
 

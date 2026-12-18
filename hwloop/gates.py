@@ -6,6 +6,7 @@ agent pass is handed.
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -126,3 +127,29 @@ def perfection(results: list[GateResult]) -> tuple[bool, list[str]]:
     """PERFECT means every gate passed. There is no 'close enough'."""
     reasons = [r.brief() for r in results if not r.passed]
     return (not reasons, reasons)
+
+
+def _mask_numbers(text: str) -> str:
+    """Replace numbers so near-identical failures (same pattern, different cycle) dedupe."""
+    return re.sub(r"\d+", "N", text)
+
+
+def concise_gate_summary(results: list[GateResult], max_findings: int = 8) -> str:
+    """Gate output an agent can act on: one line per stage, then the unique failure
+    patterns (cycle numbers kept on the first example), not a wall of repeats."""
+    lines = ["  " + "  ".join(r.brief() for r in results)]
+    findings = all_findings(results)
+    if not findings:
+        return "\n".join(lines) + "\nPERFECT: every gate passed"
+    seen: dict[str, Finding] = {}
+    for f in findings:
+        key = f"{f.stage}|{f.where}|{_mask_numbers(f.message)}"
+        seen.setdefault(key, f)
+    unique = list(seen.values())
+    lines.append(f"  {len(unique)} unique failure pattern(s) from {len(findings)} finding(s)")
+    for f in unique[:max_findings]:
+        lines.append("  " + f.render())
+    if len(unique) > max_findings:
+        lines.append(f"  … {len(unique) - max_findings} more pattern(s); "
+                     f"the journal has the full list")
+    return "\n".join(lines)

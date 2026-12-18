@@ -474,14 +474,10 @@ class ToolKit:
         return header + "\n" + (clipped or "(no output)")
 
     def _t_run_gates(self) -> str:
-        from hwloop.gates import all_findings, run_all_gates
+        from hwloop.gates import concise_gate_summary, run_all_gates
 
         results, _report = run_all_gates(self.cfg, self.attempt)
-        lines = [r.brief() for r in results]
-        findings = all_findings(results)
-        for f in findings[:25]:
-            lines.append(f.render())
-        return "\n".join(lines)
+        return concise_gate_summary(results)
 
     def _t_journal_read(self, lines: int | None = None) -> str:
         return self.journal.tail(int(lines or 120))

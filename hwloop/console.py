@@ -604,6 +604,7 @@ class Dashboard:
 
     def begin(self, role: str) -> None:
         with self._lock:
+            self.status.setdefault(role, "waiting")
             self.status[role] = "running"
         self._append(role, ChatItem(kind="sys", text="started", style="sys"))
         self._emit("begin", [f"  {self.paint.role(role)} {self.paint.dim('working…')}"], log=False)
@@ -661,6 +662,7 @@ class Dashboard:
 
     def finish(self, role: str, brief: str) -> None:
         with self._lock:
+            self.status.setdefault(role, "waiting")
             self.status[role] = "done"
             self.detail[role] = brief
         self._append(role, ChatItem(kind="sys", text=_first_line(brief, 140), style="sys"))
@@ -669,6 +671,7 @@ class Dashboard:
 
     def stalled(self, role: str, why: str) -> None:
         with self._lock:
+            self.status.setdefault(role, "waiting")
             self.status[role] = "stalled"
             self.detail[role] = "repeating itself"
         self._append(role, ChatItem(kind="stall", text=_first_line(why, 140), style="bad",
@@ -697,6 +700,7 @@ class Dashboard:
 
     def failed(self, role: str, why: str) -> None:
         with self._lock:
+            self.status.setdefault(role, "waiting")
             self.status[role] = "failed"
             self.detail[role] = "aborted"
         self._append(role, ChatItem(kind="fail", text=_first_line(why, 160), style="bad",

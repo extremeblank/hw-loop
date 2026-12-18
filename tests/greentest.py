@@ -124,6 +124,9 @@ remote_after_red = sh("git", "show", "main:rtl/ddr4_ctrl.sv", cwd=repo_r).stdout
 checks.append(("red run never claims success", not rep_r.achieved, rep_r.reason))
 checks.append(("red run rolled back to the remote", "ROLLBACK TO GITHUB" in journal_r,
                f"{journal_r.count('ROLLBACK TO GITHUB')} record(s)"))
+checks.append(("the same-attempt editor repair round is journaled",
+               "[editor] repair round 1" in journal_r and "editor used `read_file`" in journal_r,
+               ""))
 checks.append(("journal survived the rollback (both attempts recorded)",
                "Attempt 1" in journal_r and "Attempt 2" in journal_r
                and "[implementer]" in journal_r,

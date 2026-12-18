@@ -62,6 +62,8 @@ def cmd_run(cfg, args) -> int:
         cfg.compact_trigger_pct = args.compact_pct
     if args.max_compactions is not None:
         cfg.max_compactions = args.max_compactions
+    if args.editor_rounds is not None:
+        cfg.editor_rounds = args.editor_rounds
     if args.compact_on_stall:
         cfg.compact_on_stall = True
     if args.no_compact_llm:
@@ -219,9 +221,9 @@ def cmd_selftest(cfg, args) -> int:
     # bad design must FAIL, with findings that name a place and a cycle
     materialise(cfg.project_root / "templates" / "rtl" / "ddr4_ctrl.sv")
     bad_cfg = _clone_cfg(cfg, work)
-    res, _ = run_all_gates(bad_cfg, attempt=1)
-    findings = all_findings(res)
-    ok_bad = not perfection(res)[0] and any(f.cycle for f in findings if f.stage == "SIM")
+    bad_res, _ = run_all_gates(bad_cfg, attempt=1)
+    findings = all_findings(bad_res)
+    ok_bad = not perfection(bad_res)[0] and any(f.cycle for f in findings if f.stage == "SIM")
     results.append(("seeded module is rejected with when/where findings", ok_bad,
                     f"{len(findings)} findings, {sum(1 for f in findings if f.cycle)} with cycles"))
 
@@ -376,6 +378,33 @@ def cmd_selftest(cfg, args) -> int:
                     used >= limit and pct >= 100 and limit == chat_cfg.compact_threshold,
                     f"used={used} limit={limit} pct={pct}"))
 
+    # the contract digest: ports, timing and testbench rules extracted for the agents
+    from hwloop.contract import contract_section, port_list, tb_rules, timing_list
+
+    contract_text = contract_section(chat_cfg)
+    check_contract = (
+        "req_addr[34]" in port_list(chat_cfg)
+        and "req_wdata[512]" in port_list(chat_cfg)
+        and "CL=22" in timing_list(chat_cfg)
+        and "TREFI=6240" in timing_list(chat_cfg)
+        and len(contract_text) <= 2500
+    )
+    results.append(("the contract digest carries ports, timing and tb rules",
+                    check_contract and len(tb_rules(chat_cfg)) >= 5,
+                    f"section={len(contract_text)} chars, {len(tb_rules(chat_cfg))} tb rules"))
+
+    # the gate summary an agent sees must be deduped patterns, not a wall of repeats
+    from hwloop.gates import concise_gate_summary
+
+    summary = concise_gate_summary(bad_res, max_findings=6)
+    check_summary = (
+        "unique failure pattern" in summary
+        and len(summary) < 3500
+        and "PERFECT" not in summary
+    )
+    results.append(("gate output is deduped into unique patterns",
+                    check_summary, f"{len(summary)} chars"))
+
     # the harness's own journal and the shared notes must never be blamed on an agent
     from hwloop.orchestrator import _scope_findings
 
@@ -411,6 +440,13 @@ def cmd_selftest(cfg, args) -> int:
     chronicler_prompt = system_prompt("chronicler", skills_cfg)
     results.append(("the chronicler skill says to record the implementer's changes",
                     "what the implementer changed" in chronicler_prompt, ""))
+
+    # same-attempt editor repair rounds: on by default and capped by EDITOR_ROUNDS
+    from hwloop.config import Config as _Config2
+
+    editor_cfg = _Config2()
+    results.append(("editor repair rounds default on (EDITOR_ROUNDS=1)",
+                    editor_cfg.editor_rounds >= 1, ""))
 
     # update_notes is the one file every agent may write; it must not count as a
     # design write (the 0-changes nudge must still fire for an agent that only wrote notes)
@@ -501,6 +537,9 @@ def build_parser() -> argparse.ArgumentParser:
                           "window + percentage)")
     run.add_argument("--max-compactions", type=int, default=None,
                      help="how many times one agent's context may be emptied per cycle; default 2")
+    run.add_argument("--editor-rounds", type=int, default=None,
+                     help="same-attempt surgical repair rounds after the pipeline before the "
+                          "rollback; default 1, 0 disables them")
     run.add_argument("--compact-on-stall", action="store_true",
                      help="also compact an agent that merely repeats itself (old behaviour)")
     run.add_argument("--no-compact-llm", action="store_true",

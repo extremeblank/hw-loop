@@ -95,6 +95,10 @@ Every rule below is enforced by the harness, not requested of the model.
 - **No-edit nudge.** A role with write tools that finishes with **0 file changes** is not
   done: the harness pushes it up to twice to actually edit `rtl/` instead of accepting a
   text-only result.
+- **Same-attempt repair rounds.** After the pipeline, if the gates still fail, a dedicated
+  `editor` gets the exact findings and tries one surgical fix per round before the work is
+  rolled back (`EDITOR_ROUNDS`, default 1). A tampered file can never buy a fake pass: the
+  locked-file and scope audits re-run before every gate verdict.
 - **Context compaction.** Compaction fires **only when the context is actually full**:
   once the estimated prompt crosses `MODEL_CONTEXT_TOKENS * COMPACT_TRIGGER_PCT` (or an
   absolute `CONTEXT_TOKENS`), or when the endpoint itself refuses the prompt as too long.

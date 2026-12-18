@@ -17,6 +17,8 @@ COMMON_RULES = """GROUND RULES (non-negotiable):
 - notes.md is your shared memory: every agent writes its findings there with update_notes
   (file:line, cycle, decision). The next agent starts from notes.md, so never restate it
   and never re-read what it already recorded. You may read it with read_file at any time.
+- notes.md's CONTRACT and TESTBENCH RULES sections already list what the gates enforce;
+  read tb/ or the RTL only for a specific line you need, never the whole file.
 - Never silence a tool: no `verilator lint_off`, no -Wno-*, no TODO/placeholder/stub code.
   Fix the cause at the exact file:line the gate names.
 - Every failure handed to you says WHEN (attempt + cycle) and WHERE (file:line). Fix that
