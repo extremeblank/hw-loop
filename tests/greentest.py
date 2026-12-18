@@ -171,6 +171,8 @@ checks.append(("the chronicler recorded what the implementer did in notes.md",
                ""))
 checks.append(("notes.md was never committed as design work",
                "notes.md" not in sh("git", "ls-files", cwd=repo_g).stdout, ""))
+checks.append(("the finale agent declared where the loop stands",
+               "[finale] ending statement" in journal_g, ""))
 
 print("=== RESULT ===")
 print(f"red  : achieved={rep_r.achieved} attempts={rep_r.attempts} reason={rep_r.reason}")

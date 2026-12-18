@@ -99,6 +99,13 @@ Every rule below is enforced by the harness, not requested of the model.
   `editor` gets the exact findings and tries one surgical fix per round before the work is
   rolled back (`EDITOR_ROUNDS`, default 1). A tampered file can never buy a fake pass: the
   locked-file and scope audits re-run before every gate verdict.
+- **The finale.** A `finale` agent runs after the final gate verdict and declares where the
+  loop stands: `ENDING POINT REACHED` (with what the design now satisfies) or `NOT THERE
+  YET` (with the shortest remaining failures and the single next action), written to
+  `notes.md` — the ending protocol every agent follows when it finishes.
+- **`--loop`.** `hwloop run --loop` keeps starting new attempts past `--max-attempts`,
+  picking up from the journal, until `PERFECT` (the repetition guard still halts a stuck
+  loop).
 - **Context compaction.** Compaction fires **only when the context is actually full**:
   once the estimated prompt crosses `MODEL_CONTEXT_TOKENS * COMPACT_TRIGGER_PCT` (or an
   absolute `CONTEXT_TOKENS`), or when the endpoint itself refuses the prompt as too long.

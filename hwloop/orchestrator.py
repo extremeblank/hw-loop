@@ -297,6 +297,24 @@ def run_attempt(cfg, journal: Chronicle, attempt: int, task: str,
         touched = [rel for rel in git_ops.status(cfg).dirty if rel not in restored]
         report.scope_findings = _scope_findings(cfg, attempt, touched)
         journal.agent("harness", "gate verdict", "SKIPPED (cycle restarted)")
+
+    # 5. Finale: the agent that says where the loop stands. It reads the verdict from
+    #    the journal, makes the ending statement file (notes.md), and names the single
+    #    next action when the ending point is not reached yet.
+    if not report.restarted:
+        finale = run_agent("finale", cfg, journal, attempt, task,
+                           context=feedback_text(report.gate_findings),
+                           notes=_read_shared_notes(cfg), ui=ui)
+        journal.agent("finale", "ending statement", finale.brief())
+        if finale.restarted:
+            if ui is not None:
+                ui.stalled("finale", finale.stall)
+            else:
+                print(f"  [{attempt}] finale STALLED: {finale.stall[:200]}")
+        elif ui is not None:
+            ui.finish("finale", finale.brief())
+        else:
+            print(f"  [{attempt}] finale: {finale.brief()}")
     return report
 
 
@@ -332,7 +350,14 @@ def run_loop(cfg, journal: Chronicle, task: str = DEFAULT_TASK, ui=None) -> RunR
         print("  server's own list: `GET /v1/models`) and run again.")
         return RunReport(False, 0, f"HALT: LLM endpoint unusable: {problem}")
 
-    for attempt in range(1, cfg.max_attempts + 1):
+    attempt = 0
+    while True:
+        attempt += 1
+        if attempt > cfg.max_attempts:
+            if not cfg.loop_forever:
+                break
+            journal.agent("harness", "loop continues",
+                          f"--loop: attempt {attempt} below PERFECT; picking up and adding more")
         started = time.time()
         report = run_attempt(cfg, journal, attempt, task, prior_feedback, ui=ui)
 

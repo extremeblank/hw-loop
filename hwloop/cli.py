@@ -64,6 +64,8 @@ def cmd_run(cfg, args) -> int:
         cfg.max_compactions = args.max_compactions
     if args.editor_rounds is not None:
         cfg.editor_rounds = args.editor_rounds
+    if args.loop:
+        cfg.loop_forever = True
     if args.compact_on_stall:
         cfg.compact_on_stall = True
     if args.no_compact_llm:
@@ -448,6 +450,17 @@ def cmd_selftest(cfg, args) -> int:
     results.append(("editor repair rounds default on (EDITOR_ROUNDS=1)",
                     editor_cfg.editor_rounds >= 1, ""))
 
+    # the finale: one agent that declares the ending point / where the loop stands
+    finale_tools = _ROSTER["finale"].tools
+    finale_prompt = system_prompt("finale", skills_cfg)
+    results.append(("the finale has the ending protocol and file-making notes access",
+                    "finale" in _ROSTER
+                    and "update_notes" in finale_tools
+                    and "write_file" not in finale_tools
+                    and "ENDING POINT REACHED" in finale_prompt
+                    and "NOT THERE YET" in finale_prompt,
+                    ""))
+
     # update_notes is the one file every agent may write; it must not count as a
     # design write (the 0-changes nudge must still fire for an agent that only wrote notes)
     from hwloop.tools import ToolKit
@@ -540,6 +553,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--editor-rounds", type=int, default=None,
                      help="same-attempt surgical repair rounds after the pipeline before the "
                           "rollback; default 1, 0 disables them")
+    run.add_argument("--loop", action="store_true",
+                     help="keep adding attempts past --max-attempts until PERFECT (picks up "
+                          "from the journal; the repetition guard still halts it)")
     run.add_argument("--compact-on-stall", action="store_true",
                      help="also compact an agent that merely repeats itself (old behaviour)")
     run.add_argument("--no-compact-llm", action="store_true",

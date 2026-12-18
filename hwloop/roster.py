@@ -138,6 +138,20 @@ ROSTER: dict[str, AgentSpec] = {
         tools=VIEW,
         max_steps=8,
     ),
+    "finale": AgentSpec(
+        role="finale",
+        goal=(
+            "Say where the loop stands, and when it is at the ending point, say so. Read the "
+            "final gate verdict from the journal and notes.md, then write a one-screen ENDING "
+            "statement into notes.md with update_notes: if every gate passed, declare \"ENDING "
+            "POINT REACHED\" and list what the design now satisfies; otherwise declare "
+            "\"NOT THERE YET\" and list the shortest remaining failures (stage, file:line, "
+            "cycle) plus the single next action. Do not re-run the gates: the verdict is in "
+            "the journal."
+        ),
+        tools=VIEW,
+        max_steps=8,
+    ),
 }
 
 

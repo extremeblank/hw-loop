@@ -116,9 +116,12 @@ class Config:
     # How many times one agent's context may be emptied inside a cycle.
     max_compactions: int = 2
     # Same-attempt surgical repair: after the pipeline, if the gates still fail, a
-    # dedicated editor gets the exact findings and tries once per round before the
-    # work is rolled back. 0 = throw the work away right after the first gate run.
+    # dedicated editor gets the exact findings and tries once per round before the work
+    # is rolled back. 0 = throw the work away right after the first gate run.
     editor_rounds: int = 1
+    # --loop: keep starting new attempts past max_attempts until PERFECT (or the
+    # repetition guard halts), picking up from the journal instead of giving up.
+    loop_forever: bool = False
     # Opt in to the old behaviour of compacting a repeating agent as well. Off by
     # default: repetition is a thinking failure, so the cycle restarts from GitHub.
     compact_on_stall: bool = False

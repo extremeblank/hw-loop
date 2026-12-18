@@ -47,4 +47,5 @@ jobs:
           python3 tests/difftest.py
           python3 tests/compacttest.py
           python3 tests/stalltest.py
+          python3 tests/looptest.py
           python3 tests/cursestest.py
