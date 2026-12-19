@@ -16,8 +16,11 @@ from hwloop.goal import check_goal
 from hwloop.journal import Chronicle
 from hwloop.repetition import RepetitionDetector
 
-# One pass per attempt: gather -> plan -> build -> record -> repair -> verify.
-PIPELINE = ["scout", "architect", "implementer", "chronicler", "build_fixer", "sim_debugger", "verifier"]
+# One pass per attempt: gather -> plan -> build -> repair -> record -> verify.
+# The chronicler records the whole design delta near the end (implementer, build_fixer,
+# sim_debugger), so its record is complete before the verifier closes the attempt.
+PIPELINE = ["scout", "architect", "implementer", "build_fixer", "sim_debugger",
+           "chronicler", "verifier"]
 
 DEFAULT_TASK = (
     "Make rtl/ddr4_ctrl.sv a correct controller for a single-rank 16 GiB DDR4-3200 (CL22) "
@@ -96,7 +99,7 @@ def seed_target_repo(cfg, journal: Chronicle) -> list[str]:
         "GOAL.md": cfg.spec_md.read_text(encoding="utf-8"),
         "goals/goal.json": cfg.goal_json.read_text(encoding="utf-8"),
         "goals/ACCEPTANCE_PROTOCOL.md": (cfg.goals_dir / "ACCEPTANCE_PROTOCOL.md").read_text(encoding="utf-8"),
-        ".gitignore": "obj_dir/\n__pycache__/\n*.pyc\n.scratch/\nnotes.md\n",
+        ".gitignore": "obj_dir/\n__pycache__/\n*.pyc\n.scratch/\nnotes.md\nPLAN.md\n",
     }
     written = git_ops.seed_repo(cfg, files)
     journal.agent("harness", "seeded", ", ".join(written))
@@ -106,7 +109,8 @@ def seed_target_repo(cfg, journal: Chronicle) -> list[str]:
 def _scope_findings(cfg, attempt: int, touched: list[str]) -> list[Finding]:
     out: list[Finding] = []
     for rel in touched:
-        if cfgmod.is_ignored(rel) or cfgmod.is_harness_written(cfg, rel) or cfgmod.is_shared_notes(cfg, rel):
+        if (cfgmod.is_ignored(rel) or cfgmod.is_harness_written(cfg, rel)
+                or cfgmod.is_shared_notes(cfg, rel) or cfgmod.is_shared_plan(cfg, rel)):
             continue
         if cfgmod.is_denied(rel):
             out.append(Finding(
@@ -124,13 +128,15 @@ def _scope_findings(cfg, attempt: int, touched: list[str]) -> list[Finding]:
 
 
 def _ensure_notes_ignored(cfg) -> None:
-    """notes.md must never be committed as design work, so it is gitignored."""
+    """notes.md and PLAN.md must never be committed as design work, so both are gitignored."""
     path = cfg.repo_dir / ".gitignore"
     if not path.exists():
         return
     text = path.read_text(encoding="utf-8")
-    if cfg.shared_notes_name not in text:
-        path.write_text(text.rstrip() + f"\n{cfg.shared_notes_name}\n", encoding="utf-8")
+    for name in (cfg.shared_notes_name, cfg.shared_plan_name):
+        if name not in text:
+            text = text.rstrip() + f"\n{name}\n"
+    path.write_text(text, encoding="utf-8")
 
 
 def _reset_shared_notes(cfg, attempt: int) -> None:
@@ -153,6 +159,30 @@ def _reset_shared_notes(cfg, attempt: int) -> None:
     cfg.shared_notes.write_text(header, encoding="utf-8")
 
 
+# Marker that means "the architect has not written the plan yet this attempt".
+_PLAN_EMPTY = "<!-- PLAN-EMPTY -->"
+
+
+def _reset_shared_plan(cfg, attempt: int) -> None:
+    """Wipe the plan at the start of every attempt: the implementer must never build
+    from a stale architecture. The architect fills it with write_plan during the pass."""
+    _ensure_notes_ignored(cfg)
+    cfg.shared_plan.write_text(
+        f"# hw-loop architecture - attempt {attempt}\n\n"
+        f"The architect writes the complete plan here with write_plan. "
+        f"The implementer implements exactly this, nothing else.\n{_PLAN_EMPTY}\n",
+        encoding="utf-8",
+    )
+
+
+def _read_shared_plan(cfg) -> str:
+    """The current attempt's plan, or '' when the architect has not written one yet."""
+    if not cfg.shared_plan.is_file():
+        return ""
+    text = cfg.shared_plan.read_text(encoding="utf-8")
+    return "" if _PLAN_EMPTY in text else text
+
+
 def _read_shared_notes(cfg) -> str:
     if not cfg.shared_notes.is_file():
         return ""
@@ -173,6 +203,7 @@ def run_attempt(cfg, journal: Chronicle, attempt: int, task: str,
     # Fresh shared memory for this attempt, then pass it to every agent so each one
     # starts from the meticulous record instead of re-reading the codebase.
     _reset_shared_notes(cfg, attempt)
+    _reset_shared_plan(cfg, attempt)
 
     context = prior_feedback
     history: list[str] = []
@@ -185,8 +216,11 @@ def run_attempt(cfg, journal: Chronicle, attempt: int, task: str,
     for role in PIPELINE:
         if ui is not None:
             ui.begin(role)
+        # The architect writes the plan; everyone else builds from it.
+        plan = _read_shared_plan(cfg) if role not in ("scout", "architect") else ""
         outcome = run_agent(role, cfg, journal, attempt, task, context=context,
-                            history=history, notes=_read_shared_notes(cfg), ui=ui)
+                            history=history, notes=_read_shared_notes(cfg),
+                            plan=plan, ui=ui)
         if not outcome.restarted:
             journal.agent(role, "finished", outcome.brief())
         if ui is not None:
@@ -273,7 +307,8 @@ def run_attempt(cfg, journal: Chronicle, attempt: int, task: str,
             # One surgical repair chance with the exact findings, before the rollback.
             repair = run_agent("editor", cfg, journal, attempt, task,
                                context=feedback_text(report.gate_findings),
-                               notes=_read_shared_notes(cfg), ui=ui)
+                               notes=_read_shared_notes(cfg),
+                               plan=_read_shared_plan(cfg), ui=ui)
             journal.agent("editor", f"repair round {_round + 1}", repair.brief())
             if repair.restarted:
                 if ui is not None:
@@ -304,7 +339,8 @@ def run_attempt(cfg, journal: Chronicle, attempt: int, task: str,
     if not report.restarted:
         finale = run_agent("finale", cfg, journal, attempt, task,
                            context=feedback_text(report.gate_findings),
-                           notes=_read_shared_notes(cfg), ui=ui)
+                           notes=_read_shared_notes(cfg),
+                           plan=_read_shared_plan(cfg), ui=ui)
         journal.agent("finale", "ending statement", finale.brief())
         if finale.restarted:
             if ui is not None:

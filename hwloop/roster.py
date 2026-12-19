@@ -51,18 +51,26 @@ ROSTER: dict[str, AgentSpec] = {
     "architect": AgentSpec(
         role="architect",
         goal=(
-            "Decide the fix. Read the failing gate findings and the code they point at, then "
-            "produce a short ordered plan: exact files, exact signals, exact constants, and the "
-            "invariant that must hold afterwards. One plan item per root cause."
+            "Write the COMPLETE architecture for this attempt into PLAN.md with write_plan. "
+            "Read the failing gate findings, the CONTRACT and TESTBENCH RULES in notes.md, and "
+            "the current rtl/ code; then produce the whole design the implementer will build "
+            "without thinking: exact module, ports, signal names, widths, every constant, the "
+            "FSMs/state machines, the bank and refresh policy, and a numbered implementation "
+            "order with exact files, signals and expressions. The implementer implements "
+            "exactly this and nothing else, so vagueness is a bug."
         ),
-        tools=VIEW,
-        max_steps=10,
+        tools=VIEW + ["write_plan"],
+        max_steps=12,
     ),
     "implementer": AgentSpec(
         role="implementer",
         goal=(
-            "Implement the plan in rtl/ using write_file/edit_file. Create modules, ports, "
-            "state machines and parameters as needed. Then run the gates and report the result."
+            "ONE job: implement the architect's PLAN.md exactly. Read the plan, take its "
+            "numbered implementation order, and turn each step into real rtl/ edits with "
+            "write_file/edit_file using exactly the names, widths and constants the plan "
+            "gives. Run the gates after each edit. Do not design, do not improvise, do not "
+            "re-architect: if a step is impossible or the plan is ambiguous, stop and report "
+            "BLOCKER in notes.md instead of inventing a different design."
         ),
         tools=MAKE,
         max_steps=22,
@@ -129,11 +137,11 @@ ROSTER: dict[str, AgentSpec] = {
     "chronicler": AgentSpec(
         role="chronicler",
         goal=(
-            "Record exactly what the implementer changed, right after it happens: read "
-            "notes.md and the journal, list every design file the implementer touched (with "
-            "the before/after summary and the gate result), and write the record into notes.md "
-            "with update_notes. Your notes are what the build_fixer, sim_debugger, verifier and "
-            "the GitHub expert rely on. Never repeat a previous entry; only new facts."
+            "Record what was actually built against the architect's plan. Read PLAN.md, "
+            "notes.md and the journal, list every design file the implementer, build_fixer and "
+            "sim_debugger changed this attempt, mark each as MATCHES PLAN or DEVIATES (with "
+            "the file:line), and write the record to notes.md with update_notes. Run near the "
+            "end so your record covers the whole design delta, not just the first edit."
         ),
         tools=VIEW,
         max_steps=8,

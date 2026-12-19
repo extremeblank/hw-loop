@@ -149,6 +149,7 @@ TOOL_ICONS = {
     "run_gates": ("⚙", "gates"),
     "journal_read": ("≡", "journal"),
     "update_notes": ("✍", "notes"),
+    "write_plan": ("◈", "plan"),
 }
 DEFAULT_ICON = ("·", "call")
 

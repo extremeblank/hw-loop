@@ -270,6 +270,24 @@ class ToolKit:
                     },
                 },
             },
+            "write_plan": {
+                "type": "function",
+                "function": {
+                    "name": "write_plan",
+                    "description": "REPLACE PLAN.md with the complete architecture for this attempt: "
+                                   "exact module, ports, signals, widths, constants, FSMs and the "
+                                   "numbered implementation order. The implementer builds exactly this "
+                                   "and nothing else. Wiped at the start of every attempt.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "text": {"type": "string",
+                                     "description": "the whole plan, markdown, one file"},
+                        },
+                        "required": ["text"],
+                    },
+                },
+            },
         }
         return [all_schemas[n] for n in self.allowed if n in all_schemas]
 
@@ -498,6 +516,22 @@ class ToolKit:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body, encoding="utf-8")
         return f"notes updated by {self.role} ({len(text.strip())} chars)"
+
+    def _t_write_plan(self, text: str) -> str:
+        """Replace PLAN.md with the architect's complete plan for this attempt.
+
+        Collaboration, never counted as a design write: the implementer's own edits are
+        what the no-edit nudge watches.
+        """
+        if not isinstance(text, str) or not text.strip():
+            raise ToolError("text must be a non-empty string")
+        path = self.cfg.shared_plan
+        rel = cfgmod.repo_relative(self.cfg, path)
+        if not rel:
+            raise ToolError("the plan file must live inside the repo")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.strip() + "\n", encoding="utf-8")
+        return f"plan replaced by {self.role} ({len(text.strip())} chars)"
 
     # ------------------------------------------------------------------ audit
     def snapshot_locked(self) -> dict[str, str]:

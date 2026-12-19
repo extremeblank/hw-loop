@@ -73,7 +73,7 @@ def _save_brief(cfg, role: str, summary: str) -> None:
 
 def run_agent(role: str, cfg, journal, attempt: int, task: str,
               context: str = "", history: list[str] | None = None, notes: str = "",
-              ui=None) -> AgentOutcome:
+              plan: str = "", ui=None) -> AgentOutcome:
     spec = roster.spec_for(role)
     kit = ToolKit(cfg, journal, role, attempt, spec.tools)
     system = roster.system_prompt(role, cfg)
@@ -81,6 +81,10 @@ def run_agent(role: str, cfg, journal, attempt: int, task: str,
 
     def build_messages(compacted_brief: str) -> list[dict]:
         user = f"TASK: {task}\n"
+        if plan:
+            user += ("\nARCHITECT PLAN (the contract for this attempt - implement exactly "
+                     "this, nothing else; the architect rewrote it this attempt):\n"
+                     + plan[-6000:] + "\n")
         if notes:
             user += ("\nSHARED NOTES (the meticulous record from the agents before you. It is "
                      "the contract: use it, extend it with update_notes, and do NOT re-read what "

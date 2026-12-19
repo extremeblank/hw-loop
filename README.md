@@ -27,9 +27,11 @@ GitHub ──fetch──▶ scout ─▶ architect ─▶ implementer ─▶ bui
 1. **Start from upstream.** Every attempt begins by fetching the latest commit from the
    remote, so an agent can never build on top of rejected work.
 2. **Run the pipeline.** Seven roles run in order: scout maps the repo into notes.md,
-   architect plans the fix, implementer edits rtl/, chronicler records what the
-   implementer changed, build_fixer and sim_debugger repair the gates, verifier closes
-   with the findings contract. Each role has real tools (read/write/edit/grep/shell)
+   architect writes the complete architecture into PLAN.md, implementer builds exactly
+   that plan (one job, no improvising), build_fixer and sim_debugger repair the gates,
+   chronicler records what was built against the plan, verifier closes with the findings
+   contract. PLAN.md is wiped at the start of every attempt so the implementer never
+   builds from a stale architecture. Each role has real tools (read/write/edit/grep/shell)
    scoped to the target repo and hands its record to the next via notes.md.
 3. **Audit before gating.** Locked files that an agent touched are restored byte-for-byte
    and logged as tampering. Files changed outside `rtl/` and `src/` are logged as scope
@@ -91,7 +93,8 @@ Every rule below is enforced by the harness, not requested of the model.
   attempt, gitignored (never committed as design work), and disappears with the rollback.
 - **Skills.** Each role has a real skill sheet (`skills/<role>.md`) embedded in its system
   prompt: the DDR4-3200 16 GiB timing contract (CL=22, RC=75, RFC=368, TREFI=6240, ...)
-  plus the working method for that role.
+  plus the working method for that role. The architect's skill demands a complete,
+  mechanical plan; the implementer's skill forbids everything except implementing it.
 - **No-edit nudge.** A role with write tools that finishes with **0 file changes** is not
   done: the harness pushes it up to twice to actually edit `rtl/` instead of accepting a
   text-only result.

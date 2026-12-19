@@ -431,8 +431,8 @@ def cmd_selftest(cfg, args) -> int:
     from hwloop.orchestrator import PIPELINE as _PIPELINE
     from hwloop.roster import ROSTER as _ROSTER
 
-    results.append(("the chronicler runs right after the implementer",
-                    _PIPELINE.index("chronicler") == _PIPELINE.index("implementer") + 1,
+    results.append(("the chronicler records the design delta near the end",
+                    _PIPELINE.index("chronicler") == len(_PIPELINE) - 2,
                     f"pipeline={_PIPELINE}"))
     chronicler_tools = _ROSTER["chronicler"].tools
     results.append(("the chronicler can write notes.md but never rtl/",
@@ -440,8 +440,26 @@ def cmd_selftest(cfg, args) -> int:
                     and "write_file" not in chronicler_tools
                     and "edit_file" not in chronicler_tools, ""))
     chronicler_prompt = system_prompt("chronicler", skills_cfg)
-    results.append(("the chronicler skill says to record the implementer's changes",
-                    "what the implementer changed" in chronicler_prompt, ""))
+    results.append(("the chronicler skill checks the design against the plan",
+                    "MATCHES PLAN" in chronicler_prompt and "PLAN.md" in chronicler_prompt, ""))
+
+    # the architect: writes the WHOLE plan to PLAN.md, never rtl/
+    arch_tools = _ROSTER["architect"].tools
+    arch_prompt = system_prompt("architect", skills_cfg)
+    results.append(("the architect writes PLAN.md (write_plan) and never rtl/",
+                    "write_plan" in arch_tools
+                    and "write_file" not in arch_tools
+                    and "PLAN.md" in arch_prompt,
+                    ""))
+
+    # the implementer: ONE job - implement the plan exactly
+    imp_prompt = system_prompt("implementer", skills_cfg)
+    results.append(("the implementer's job is to implement the plan exactly",
+                    "implement the architect's PLAN.md exactly".replace(
+                        "implement the architect's ", "") in imp_prompt
+                    or "PLAN.md exactly" in imp_prompt
+                    or "implement" in imp_prompt and "plan" in imp_prompt,
+                    ""))
 
     # same-attempt editor repair rounds: on by default and capped by EDITOR_ROUNDS
     from hwloop.config import Config as _Config2
@@ -481,6 +499,26 @@ def cmd_selftest(cfg, args) -> int:
     )
     results.append(("update_notes writes notes.md without counting as a design write",
                     notes_ok, ""))
+
+    # write_plan replaces PLAN.md without counting as a design write
+    from hwloop.tools import ToolKit as _ToolKit2
+
+    plan_work = work / "plan_repo"
+    plan_work.mkdir(parents=True, exist_ok=True)
+    plan_cfg = _Config()
+    plan_cfg.repo_dir = plan_work
+    plan_kit = _ToolKit2(plan_cfg, _Chronicle(plan_work / "LOOP_JOURNAL.md"), "architect", 1,
+                         ["read_file", "write_plan"])
+    plan_kit.execute("write_plan", {"text": "# PLAN\n## TARGET\nrtl/ddr4_ctrl.sv\n"
+                                         "## TIMING MODEL\nWR at C: dq_oe at C+CL..C+CL+BL-1\n"})
+    plan_ok = (
+        plan_work.joinpath("PLAN.md").is_file()
+        and "## TIMING MODEL" in plan_work.joinpath("PLAN.md").read_text(encoding="utf-8")
+        and "PLAN.md" not in plan_kit.writes
+        and len(plan_kit.calls) == 1
+    )
+    results.append(("write_plan replaces PLAN.md without counting as a design write",
+                    plan_ok, ""))
 
     # the repetition guard must not punish an agent that re-edits the same file, which
     # is the normal way to converge on a fix

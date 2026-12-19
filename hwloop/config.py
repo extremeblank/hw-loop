@@ -55,6 +55,10 @@ HARNESS_BOOKKEEPING: tuple[str, ...] = ("events.jsonl", ".gitignore")
 # be committed as "design work" and disappears with `git clean` on a rollback.
 SHARED_NOTES_NAME = "notes.md"
 
+# The architect's plan file: overwritten every attempt by the architect (write_plan),
+# wiped at each attempt start so the implementer never builds from a stale architecture.
+SHARED_PLAN_NAME = "PLAN.md"
+
 # Markers that prove an agent tried to defeat a gate instead of fixing the design.
 WORKAROUND_TOKENS: tuple[str, ...] = (
     "verilator lint_off",
@@ -92,6 +96,7 @@ class Config:
     skills_dir: Path = PROJECT_ROOT / "skills"
     journal_name: str = "LOOP_JOURNAL.md"
     shared_notes_name: str = SHARED_NOTES_NAME
+    shared_plan_name: str = SHARED_PLAN_NAME
     branch: str = "main"
     remote_name: str = "origin"
     max_attempts: int = 6
@@ -109,7 +114,7 @@ class Config:
     # behind LLM_API_URL (8192, 32768, 128000, ...) and the loop compacts once the
     # estimated usage crosses COMPACT_TRIGGER_PCT percent of it, leaving the rest of the
     # window free for the reply that is about to be generated.
-    model_context_tokens: int = 32000
+    model_context_tokens: int = 320000
     compact_trigger_pct: int = 80
     # Absolute override: when > 0 it wins over the window/percentage derivation.
     context_tokens: int = 0
@@ -147,6 +152,10 @@ class Config:
     @property
     def shared_notes(self) -> Path:
         return self.repo_dir / self.shared_notes_name
+
+    @property
+    def shared_plan(self) -> Path:
+        return self.repo_dir / self.shared_plan_name
 
     @property
     def build_dir(self) -> Path:
@@ -220,6 +229,11 @@ def is_denied(rel: str) -> bool:
 def is_shared_notes(cfg: Config, rel: str) -> bool:
     """The agents' collaboration file. It is writable, gitignored, and never a violation."""
     return rel == cfg.shared_notes_name
+
+
+def is_shared_plan(cfg: Config, rel: str) -> bool:
+    """The architect's plan file. Writable, gitignored, wiped each attempt, never a violation."""
+    return rel == cfg.shared_plan_name
 
 
 def is_ignored(rel: str) -> bool:

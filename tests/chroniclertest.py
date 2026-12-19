@@ -103,8 +103,10 @@ def main():
         checks.append((name, bool(ok), note))
 
     # static: pipeline order + tool scope
-    check("the chronicler runs right after the implementer",
-          PIPELINE.index("chronicler") == PIPELINE.index("implementer") + 1,
+    check("the chronicler records the design delta near the end of the pipeline",
+          PIPELINE.index("chronicler") > PIPELINE.index("implementer")
+          and PIPELINE.index("chronicler") > PIPELINE.index("sim_debugger")
+          and PIPELINE.index("chronicler") == PIPELINE.index("verifier") - 1,
           f"pipeline={PIPELINE}")
     from hwloop.roster import ROSTER
 

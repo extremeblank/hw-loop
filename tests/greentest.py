@@ -67,6 +67,7 @@ def stub(red_only: bool):
     """A stub with real tool-call semantics: it actually changes files via the toolkit."""
     seen: dict[str, int] = {}
     notes_seen: dict[str, bool] = {}
+    plan_seen: dict[str, bool] = {}
 
     def fake(messages, tools=None, max_tokens=0, temperature=0.2, model=None, retries=3):
         role = role_of(messages)
@@ -75,31 +76,40 @@ def stub(red_only: bool):
         user_text = " ".join(str(m.get("content", "")) for m in messages if m.get("role") == "user")
         if "SHARED NOTES" in user_text:
             notes_seen[role] = True
+        if "ARCHITECT PLAN" in user_text:
+            plan_seen[role] = True
 
         if role == "implementer":
             content = BROKEN if red_only else REFERENCE
             return (f"implementer pass {i}: rewriting rtl/ddr4_ctrl.sv",
                     [{"id": f"i{i}", "name": "write_file",
                       "arguments": {"path": "rtl/ddr4_ctrl.sv", "content": content}}])
+        if role == "architect":
+            # The architect writes the WHOLE plan to PLAN.md.
+            return (f"architect pass {i}: writing the complete architecture",
+                    [{"id": f"a{i}", "name": "write_plan",
+                      "arguments": {"text": f"# PLAN (pass {i})\n\n## TARGET\nrtl/ddr4_ctrl.sv\n\n"
+                                              f"## TIMING MODEL\nWR at C: dq_oe at C+CL..C+CL+BL-1\n"
+                                              f"## IMPLEMENTATION ORDER\n1. refresh FSM\n2. bank scheduler\n"}}])
         if role == "chronicler":
-            # The chronicler records what the implementer just did. Vary the note text so
+            # The chronicler records what was built against the plan. Vary the note text so
             # the identical-tool-call guard does not mistake a genuine record for a stall.
-            return (f"chronicler pass {i}: recording the implementer's change",
+            return (f"chronicler pass {i}: recording the design delta",
                     [{"id": f"c{i}", "name": "update_notes",
                       "arguments": {"text": f"CHRONICLE: implementer rewrote rtl/ddr4_ctrl.sv "
-                                              f"(write_file, 10004 chars) - record {i}"}}])
+                                              f"(write_file) - record {i}"}}])
         if i == 1:
             return (f"{role} pass {i}: inspecting the controller",
                     [{"id": f"{role}{i}", "name": "read_file",
                       "arguments": {"path": "rtl/ddr4_ctrl.sv", "start_line": 1, "end_line": 40}}])
-        if i == 2 and role in ("scout", "architect", "verifier"):
-            # The scout maps, the architect plans, the verifier closes: leave the record.
+        if i == 2 and role in ("scout", "verifier"):
+            # The scout maps, the verifier closes: leave the record.
             return (f"{role} pass {i}: leaving my findings",
                     [{"id": f"{role}{i}", "name": "update_notes",
                       "arguments": {"text": f"{role.upper()} NOTES: line 88 needs tREFI"}}])
         return f"{role} pass {i}: nothing further to change, reporting status", []
 
-    return fake, notes_seen
+    return fake, notes_seen, plan_seen
 
 
 checks = []
@@ -108,16 +118,16 @@ checks = []
 def run(tag: str, red_only: bool, max_attempts: int):
     cfg, repo = make_repo(tag)
     cfg.max_attempts = max_attempts
-    s, notes_seen = stub(red_only)
+    s, notes_seen, plan_seen = stub(red_only)
     agent_runtime.chat = s
     llm_client.chat = s
     journal = Chronicle(cfg.journal_path)
     report = run_loop(cfg, journal, ui=Dashboard(PIPELINE, enabled=False, chatter=False))
-    return cfg, repo, report, journal.read_all(), notes_seen
+    return cfg, repo, report, journal.read_all(), notes_seen, plan_seen
 
 
 # ---------------------------------------------------------------- RED
-cfg_r, repo_r, rep_r, journal_r, notes_r = run("red", red_only=True, max_attempts=2)
+cfg_r, repo_r, rep_r, journal_r, notes_r, plan_r = run("red", red_only=True, max_attempts=2)
 scope_lines = [ln for ln in journal_r.splitlines() if "SCOPE" in ln and "LOOP_JOURNAL" in ln]
 remote_after_red = sh("git", "show", "main:rtl/ddr4_ctrl.sv", cwd=repo_r).stdout
 
@@ -137,7 +147,7 @@ checks.append(("rolled-back work is really gone from the repo",
 checks.append(("the journal is never blamed on an agent", not scope_lines, scope_lines[:1]))
 
 # ---------------------------------------------------------------- GREEN
-cfg_g, repo_g, rep_g, journal_g, notes_g = run("green", red_only=False, max_attempts=2)
+cfg_g, repo_g, rep_g, journal_g, notes_g, plan_g = run("green", red_only=False, max_attempts=2)
 remote_sha = sh("git", "rev-parse", "--short", "origin/main", cwd=repo_g).stdout.strip()
 remote_rtl = sh("git", "show", "main:rtl/ddr4_ctrl.sv", cwd=repo_g).stdout
 remote_journal = sh("git", "show", "main:LOOP_JOURNAL.md", cwd=repo_g).stdout
@@ -158,10 +168,10 @@ checks.append(("agents received the shared notes in their prompts",
                all(notes_g.get(role) for role in
                    ("architect", "implementer", "chronicler", "verifier")),
                f"notes_seen={notes_g}"))
-checks.append(("scout/architect/verifier left notes via update_notes",
+checks.append(("scout and verifier left notes via update_notes",
                all(role.upper() + " NOTES: line 88 needs tREFI"
                    in (repo_g / "notes.md").read_text(encoding="utf-8")
-                   for role in ("SCOUT", "ARCHITECT", "VERIFIER")),
+                   for role in ("SCOUT", "VERIFIER")),
                ""))
 checks.append(("the chronicler ran right after the implementer",
                "[chronicler]" in journal_g, ""))
@@ -171,6 +181,13 @@ checks.append(("the chronicler recorded what the implementer did in notes.md",
                ""))
 checks.append(("notes.md was never committed as design work",
                "notes.md" not in sh("git", "ls-files", cwd=repo_g).stdout, ""))
+checks.append(("the architect wrote PLAN.md and the implementer saw it",
+               (repo_g / "PLAN.md").exists()
+               and "## TIMING MODEL" in (repo_g / "PLAN.md").read_text(encoding="utf-8")
+               and plan_g.get("implementer") is True,
+               f"plan_seen={plan_g}"))
+checks.append(("PLAN.md was never committed as design work",
+               "PLAN.md" not in sh("git", "ls-files", cwd=repo_g).stdout, ""))
 checks.append(("the finale agent declared where the loop stands",
                "[finale] ending statement" in journal_g, ""))
 

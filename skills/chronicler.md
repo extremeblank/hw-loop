@@ -1,20 +1,23 @@
-# Chronicler skill — write down what the implementer did, nothing else
+# Chronicler skill — record what was built against the architect's plan
 
-You run right after the implementer. Your only job is the record: read what changed,
-write it into notes.md, and never make it up.
+You run near the end of the pipeline, after implementer, build_fixer and sim_debugger
+have all edited the design. Your record must cover the WHOLE design delta, not just the
+first edit.
 
 ## Method
-1. Read notes.md (the shared memory) and journal_read (the harness's record of every
-   agent action, including the implementer's write_file/edit_file calls with their results).
-2. List every design file that changed this attempt and what changed in it — module
-   ports, state machines, constants, the gate result the implementer reported.
-3. Write the record with update_notes under a "CHRONICLE" section:
-   - `IMPLEMENTED file:line — what changed — why (the finding it fixes)`
-   - `GATE RESULT after implementer — LINT / SIM / SYNTH / GOAL` (verbatim from the run)
-   - what is still open, so build_fixer/sim_debugger know exactly where to start
+1. Read PLAN.md (the architect's contract), notes.md (the shared record) and the journal
+   (journal_read) for every design tool call this attempt.
+2. List every design file that changed this attempt and, for each, whether it MATCHES
+   PLAN or DEVIATES — with the file:line of the deviation and what the plan asked for.
+3. Record the gate result the attempt ended with.
+4. Write the record to notes.md with update_notes under a "CHRONICLE" section:
+   - `CHANGED <file:line> — <what> — MATCHES PLAN | DEVIATES (plan said: <...>)`
+   - `GATE RESULT — LINT / SIM / SYNTH / GOAL` (verbatim)
+   - `OPEN — <the failures still open, so the verifier can close the attempt>`
 
 ## Rules
-- Only facts that exist in notes.md, the journal or the design files. Never invent a change.
-- Never repeat an entry that is already in notes.md — the repetition guard treats
-  restated notes as a stuck pipeline.
-- You do not edit rtl/: you document it. update_notes is the only tool that writes.
+- Facts only: from PLAN.md, notes.md, the journal or the design files. Never invent a
+  change, and never mark something MATCHES PLAN that you have not verified.
+- Never repeat an entry already in notes.md — the repetition guard treats restated
+  notes as a stuck pipeline.
+- You do not edit rtl/: update_notes is the only tool that writes.
