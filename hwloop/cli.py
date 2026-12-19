@@ -318,6 +318,8 @@ def cmd_selftest(cfg, args) -> int:
 
     chat_cfg = _clone_cfg(cfg, work)
     chat_cfg.compact_with_llm = False
+    # Pin a small budget so these checks do not depend on the model-window default.
+    chat_cfg.context_tokens = 9000
     chatter_journal = Chronicle(work / "LOOP_JOURNAL.md")
 
     def chatter(n: int) -> list[dict]:
@@ -519,6 +521,28 @@ def cmd_selftest(cfg, args) -> int:
     )
     results.append(("write_plan replaces PLAN.md without counting as a design write",
                     plan_ok, ""))
+
+    # write_doc writes into the per-commit cache, and spawn_agents is bounded
+    from hwloop.tools import ToolKit as _ToolKit3
+
+    doc_cfg = _Config()
+    doc_cfg.repo_dir = plan_work
+    doc_cfg.current_upstream = "a00000"
+    doc_kit = _ToolKit3(doc_cfg, _Chronicle(plan_work / "LOOP_JOURNAL.md"), "scout", 1,
+                       ["read_file", "write_doc", "spawn_agents"])
+    doc_kit.execute("write_doc", {"name": "scout_01.md", "text": "# SCOUT 01\n- rtl/ddr4_ctrl.sv: lines 1-222"})
+    cache_file = plan_work.joinpath("notes", "a00000", "scout_01.md")
+    results.append(("write_doc writes notes/<commit>/ and is not a design write",
+                    cache_file.is_file()
+                    and "SCOUT 01" in cache_file.read_text(encoding="utf-8")
+                    and "notes/a00000/scout_01.md" not in doc_kit.writes,
+                    ""))
+    try:
+        doc_kit.execute("spawn_agents", {"role": "scout", "task": "x", "count": 2})
+        spawn_ok = False
+    except Exception as exc:
+        spawn_ok = "only available to top-level" in str(exc)
+    results.append(("spawn_agents is blocked without a top-level spawner", spawn_ok, ""))
 
     # the repetition guard must not punish an agent that re-edits the same file, which
     # is the normal way to converge on a fix

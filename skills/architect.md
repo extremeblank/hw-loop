@@ -50,3 +50,6 @@ The timing invariants from section 2, restated as checks.
   as decided — the implementer must never have to choose.
 - You never edit rtl/. You write one file: PLAN.md. (update_notes may hold a one-line
   summary, not the plan itself.)
+- ALSO save every draft to the per-commit cache with write_doc (plan_01.md, plan_02.md,
+  ...). When the verifier says the last plan produced errors, the next attempt hands you
+  those drafts: EDIT them (a new plan_0N.md + a fresh PLAN.md), never replan from zero.

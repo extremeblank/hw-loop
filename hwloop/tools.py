@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,12 +50,14 @@ def _sha(path: Path) -> str:
 class ToolKit:
     """One ToolKit per agent invocation, so per-agent limits are real limits."""
 
-    def __init__(self, cfg, journal, role: str, attempt: int, allowed: list[str]):
+    def __init__(self, cfg, journal, role: str, attempt: int, allowed: list[str],
+                 spawner=None):
         self.cfg = cfg
         self.journal = journal
         self.role = role
         self.attempt = attempt
         self.allowed = set(allowed)
+        self.spawner = spawner
         self.calls: list[ToolCall] = []
         self.writes: set[str] = set()
 
@@ -285,6 +288,50 @@ class ToolKit:
                                      "description": "the whole plan, markdown, one file"},
                         },
                         "required": ["text"],
+                    },
+                },
+            },
+            "write_doc": {
+                "type": "function",
+                "function": {
+                    "name": "write_doc",
+                    "description": "Write a .md report into the per-commit cache folder "
+                                   "(notes/<commit-sha>/): a scouting map, a plan draft, or any "
+                                   "other deliverable for other agents. The folder is named after "
+                                   "the GitHub commit this attempt started from, so a commit that "
+                                   "was already scouted reuses the files and spends no tokens.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string",
+                                      "description": "filename, e.g. scout_03.md or plan_draft.md"},
+                            "text": {"type": "string",
+                                     "description": "the markdown content"},
+                        },
+                        "required": ["name", "text"],
+                    },
+                },
+            },
+            "spawn_agents": {
+                "type": "function",
+                "function": {
+                    "name": "spawn_agents",
+                    "description": "Spawn N sub-agents of a role to work a slice of the job in "
+                                   "parallel, each writing its report to the per-commit cache with "
+                                   "write_doc. Use it to fan out: scout 6+ scouts over parts of the "
+                                   "codebase, or architects over plan sections. Bounded by the "
+                                   "harness (SPAWN_MAX); sub-agents cannot spawn further.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "role": {"type": "string",
+                                       "description": "scout, architect or verifier"},
+                            "task": {"type": "string",
+                                      "description": "the slice each sub-agent must cover"},
+                            "count": {"type": "integer",
+                                       "description": "how many sub-agents (1..SPAWN_MAX)"},
+                        },
+                        "required": ["role", "task", "count"],
                     },
                 },
             },
@@ -532,6 +579,37 @@ class ToolKit:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text.strip() + "\n", encoding="utf-8")
         return f"plan replaced by {self.role} ({len(text.strip())} chars)"
+
+    def _t_write_doc(self, name: str, text: str) -> str:
+        """Write a report into notes/<commit-sha>/, the per-commit cache."""
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+            raise ToolError("name must be a plain filename like scout_03.md")
+        if not isinstance(text, str) or not text.strip():
+            raise ToolError("text must be a non-empty string")
+        path = self.cfg.notes_cache_for(self.cfg.current_upstream) / name
+        rel = cfgmod.repo_relative(self.cfg, path)
+        if not rel:
+            raise ToolError("the cache must live inside the repo")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text.strip() + "\n", encoding="utf-8")
+        return f"doc written: notes/{self.cfg.current_upstream or 'nosha'}/{name} ({len(text.strip())} chars)"
+
+    def _t_spawn_agents(self, role: str, task: str, count: int) -> str:
+        """Fan out: run sub-agents that each write a report into the per-commit cache."""
+        if self.spawner is None:
+            raise ToolError("spawn_agents is only available to top-level scout/architect/verifier")
+        if role not in ("scout", "architect", "verifier"):
+            raise ToolError("spawn_agents role must be scout, architect or verifier")
+        if not isinstance(count, int) or count < 1:
+            raise ToolError("count must be a positive integer")
+        cap = max(1, self.cfg.max_spawned_agents)
+        if count > cap:
+            count = cap
+        outcomes = self.spawner(role, task, count)
+        lines = [f"spawned {count} {role}(s); each wrote a doc into notes/<commit>:"]
+        for o in outcomes:
+            lines.append(f"- {o.brief()}")
+        return "\n".join(lines)
 
     # ------------------------------------------------------------------ audit
     def snapshot_locked(self) -> dict[str, str]:

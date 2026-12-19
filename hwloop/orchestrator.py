@@ -99,7 +99,7 @@ def seed_target_repo(cfg, journal: Chronicle) -> list[str]:
         "GOAL.md": cfg.spec_md.read_text(encoding="utf-8"),
         "goals/goal.json": cfg.goal_json.read_text(encoding="utf-8"),
         "goals/ACCEPTANCE_PROTOCOL.md": (cfg.goals_dir / "ACCEPTANCE_PROTOCOL.md").read_text(encoding="utf-8"),
-        ".gitignore": "obj_dir/\n__pycache__/\n*.pyc\n.scratch/\nnotes.md\nPLAN.md\n",
+        ".gitignore": "obj_dir/\n__pycache__/\n*.pyc\n.scratch/\nnotes.md\nPLAN.md\nnotes/\n",
     }
     written = git_ops.seed_repo(cfg, files)
     journal.agent("harness", "seeded", ", ".join(written))
@@ -128,12 +128,12 @@ def _scope_findings(cfg, attempt: int, touched: list[str]) -> list[Finding]:
 
 
 def _ensure_notes_ignored(cfg) -> None:
-    """notes.md and PLAN.md must never be committed as design work, so both are gitignored."""
+    """notes.md, PLAN.md and the notes/<commit>/ cache must never be committed."""
     path = cfg.repo_dir / ".gitignore"
     if not path.exists():
         return
     text = path.read_text(encoding="utf-8")
-    for name in (cfg.shared_notes_name, cfg.shared_plan_name):
+    for name in (cfg.shared_notes_name, cfg.shared_plan_name, cfg.notes_cache_name + "/"):
         if name not in text:
             text = text.rstrip() + f"\n{name}\n"
     path.write_text(text, encoding="utf-8")
@@ -183,6 +183,31 @@ def _read_shared_plan(cfg) -> str:
     return "" if _PLAN_EMPTY in text else text
 
 
+def _cached_docs(cfg, kind: str = "") -> list[Path]:
+    """Per-commit cache docs for the commit this attempt started from.
+
+    kind filters by filename prefix (e.g. 'scout_' or 'plan_'); '' returns all.
+    A commit that was already scouted produces files here, so the scout is skipped
+    and its reports are injected instead of re-reading the codebase.
+    """
+    folder = cfg.notes_cache_for(cfg.current_upstream)
+    if not folder.is_dir():
+        return []
+    files = sorted(p for p in folder.iterdir() if p.is_file() and p.suffix == ".md")
+    if kind:
+        files = [p for p in files if p.name.startswith(kind)]
+    return files
+
+
+def _read_cached_docs(cfg, kind: str = "") -> str:
+    """Concatenate the per-commit cache docs into one text block."""
+    docs = _cached_docs(cfg, kind)
+    if not docs:
+        return ""
+    blocks = [f"# {p.name}\n\n{p.read_text(encoding='utf-8').strip()}" for p in docs]
+    return "\n\n---\n\n".join(blocks)[-6000:]
+
+
 def _read_shared_notes(cfg) -> str:
     if not cfg.shared_notes.is_file():
         return ""
@@ -193,6 +218,7 @@ def run_attempt(cfg, journal: Chronicle, attempt: int, task: str,
                 prior_feedback: str, ui=None) -> AttemptReport:
     # 1. Always start from what GitHub has.
     upstream = git_ops.fetch_latest(cfg)
+    cfg.current_upstream = upstream
     report = AttemptReport(attempt=attempt, perfect=False, upstream_before=upstream)
     journal.attempt_start(attempt, task, upstream)
     if ui is not None:
@@ -205,6 +231,24 @@ def run_attempt(cfg, journal: Chronicle, attempt: int, task: str,
     _reset_shared_notes(cfg, attempt)
     _reset_shared_plan(cfg, attempt)
 
+    def spawner(sub_role: str, sub_task: str, count: int):
+        """Fan out sub-agents of a role; each writes its report into notes/<commit>/."""
+        outcomes = []
+        for i in range(1, count + 1):
+            if ui is not None:
+                ui.begin(f"{sub_role}#{i}")
+            sub = run_agent(sub_role, cfg, journal, attempt,
+                            f"{sub_task}\nSlice {i}/{count}: write your report to notes/<commit> "
+                            f"with write_doc (name like {sub_role}_{i:02d}.md).",
+                            context=feedback_text(report.gate_findings),
+                            notes=_read_shared_notes(cfg),
+                            plan=_read_shared_plan(cfg), ui=ui)
+            journal.agent(f"{sub_role}#{i}", "sub-agent finished", sub.brief())
+            if ui is not None and not sub.restarted:
+                ui.finish(f"{sub_role}#{i}", sub.brief())
+            outcomes.append(sub)
+        return outcomes
+
     context = prior_feedback
     history: list[str] = []
     # A second detector watches the pipeline as a whole: if the agents start handing
@@ -216,11 +260,29 @@ def run_attempt(cfg, journal: Chronicle, attempt: int, task: str,
     for role in PIPELINE:
         if ui is not None:
             ui.begin(role)
-        # The architect writes the plan; everyone else builds from it.
-        plan = _read_shared_plan(cfg) if role not in ("scout", "architect") else ""
+
+        # Per-commit cache: a commit that was already scouted spends no tokens again.
+        # The cached scout docs are injected into notes.md and the scout step is skipped.
+        cached_scout = "" if role != "scout" else _read_cached_docs(cfg, "scout_")
+        if role == "scout" and cached_scout:
+            with open(cfg.shared_notes, "a", encoding="utf-8") as fh:
+                fh.write(f"\n## SCOUT MAP (cached for commit {cfg.current_upstream})\n{cached_scout}\n")
+            journal.agent("harness", "scout cached",
+                          f"commit {cfg.current_upstream} already scouted; reusing notes/<sha>/ scout docs")
+            if ui is not None:
+                ui.note("scout", f"cached for commit {cfg.current_upstream}")
+            continue
+
+        # The architect writes the plan; everyone else builds from it. On a cache hit
+        # the architect starts from its previous plan drafts for this commit (plus the
+        # verifier's findings in context) and EDITS them, never re-planning from zero.
+        if role == "architect":
+            plan = _read_cached_docs(cfg, "plan_")
+        else:
+            plan = _read_shared_plan(cfg) if role != "scout" else ""
         outcome = run_agent(role, cfg, journal, attempt, task, context=context,
                             history=history, notes=_read_shared_notes(cfg),
-                            plan=plan, ui=ui)
+                            plan=plan, spawner=spawner, ui=ui)
         if not outcome.restarted:
             journal.agent(role, "finished", outcome.brief())
         if ui is not None:

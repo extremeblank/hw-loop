@@ -33,9 +33,11 @@ module tb_ddr4_ctrl;
   localparam int unsigned RESP       = 30;    // CL + BL cycles after the READ command
   // Harness allowance: let the controller finish an in-flight access before REFRESH.
   localparam int unsigned REFRESH_GRACE = TREFI + RFC + 512;
-  localparam int unsigned MAX_ENT     = 128;
+  // Capacity of the behavioural DRAM. Must cover the acceptance soak's working set
+  // (the seeded random phase touches hundreds of unique addresses).
+  localparam int unsigned MAX_ENT     = 1024;
   localparam int unsigned MAX_REQ     = 256;
-  localparam int unsigned WATCHDOG    = 120000;
+  localparam int unsigned WATCHDOG    = 300000;
 
   // ---- DUT wires ----
   logic                     clk;
@@ -397,7 +399,22 @@ module tb_ddr4_ctrl;
     int unsigned guard;
     int unsigned seen_at;
     submit(wr, a, d);
-    if (wr) return;
+    if (wr) begin
+      // A write is only done when its CAS has been issued AND the burst finished.
+      // Without this wait, a drain_scoreboard right after a write burst would count
+      // the request but not its (still pending) CAS, and that late CAS would leak
+      // into the next phase's count.
+      guard = 0;
+      while ((obs_n < exp_n) || run_valid) begin
+        @(negedge clk);
+        guard = guard + 1;
+        if (guard > 2000) begin
+          fail_sim($sformatf("write at addr=%0h never completed its burst within %0d cycles", a, guard));
+          return;
+        end
+      end
+      return;
+    end
     guard   = 0;
     seen_at = 0;
     forever begin
@@ -514,10 +531,56 @@ module tb_ddr4_ctrl;
 
     // 5. dq_oe must be asserted exactly BL cycles per write
     if (oe_seen != (writes_done * BL))
-      fail_sim($sformatf("dq_oe was high for %0d cycles but %0d writes require exactly %0d (%0d per burst)",
+      fail_sim($sformatf("dq_oe was high for %0d cycles but %0d writes require exactly %0d (%0d per write)",
                          oe_seen, writes_done, writes_done * BL, BL));
     else
       pass_chk($sformatf("dq_oe window is exactly %0d cycles per write burst (%0d writes)", BL, writes_done));
+
+    // 6. seeded random soak: refresh windows arrive DURING traffic, every bank/row/col
+    //    is hit, and the LFSR makes failures reproducible. A controller that only
+    //    refreshes in idle, drops a request, or mis-schedules a bank dies here.
+    begin
+      logic [31:0] rnd;
+      rnd = 32'h51a5e;
+      for (int unsigned i = 0; i < 400; i++) begin
+        rnd = (rnd * 1103515245) + 12345;
+        check_pair(rnd[1:0], rnd[3:2], 32'(rnd[17:4]), rnd[27:18], {64{rnd[7:0]}});
+      end
+      drain_scoreboard();
+    end
+
+    // 7. data integrity across refresh: write a working set, idle through two refresh
+    //    intervals, then read every location back. The controller must keep refreshing
+    //    (the model enforces tRFC and the refresh count) and the data must survive.
+    begin
+      logic [31:0] rnd;
+      logic [A_BITS-1:0] waddr [0:23];
+      logic [UDATA_BITS-1:0] wdata [0:23];
+      rnd = 32'h0b16e;
+      for (int unsigned i = 0; i < 24; i++) begin
+        rnd = (rnd * 1103515245) + 12345;
+        waddr[i] = {rnd[1:0], rnd[3:2], ROW_BITS'(rnd[17:4]), rnd[27:18], 6'b0};
+        wdata[i] = {64{rnd[7:0]}};
+        do_access(1'b1, waddr[i], wdata[i]);
+      end
+      drain_scoreboard();
+      hold_cycles(2 * TREFI + RFC);
+      need = cyc / TREFI;
+      if (ref_count < need)
+        fail_sim($sformatf("refresh did not keep up during the integrity phase: %0d REFs in %0d cycles (TREFI=%0d)",
+                           ref_count, cyc, TREFI));
+      else
+        pass_chk($sformatf("refresh kept up through the integrity idle (%0d REFs)", ref_count));
+      for (int unsigned i = 0; i < 24; i++) begin
+        do_access(1'b0, waddr[i], '0);
+        if (got_data !== wdata[i])
+          fail_sim($sformatf("data lost across refresh at addr %0h: wrote %0h, read %0h",
+                             waddr[i], wdata[i], got_data));
+        else
+          pass_chk($sformatf("data survived refresh at %0h", waddr[i]));
+      end
+      drain_scoreboard();
+    end
 
     if (fails == 0)
       $display("ACCEPTANCE: PASSED checks=%0d", checks);

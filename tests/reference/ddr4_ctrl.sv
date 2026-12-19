@@ -69,6 +69,10 @@ module ddr4_ctrl #(
   // tRC = tRAS + tRP; any leftover is extra margin before the same bank may be opened again.
   localparam int unsigned REOPEN_GAP = (RC > (RAS_MIN + RP)) ? (RC - (RAS_MIN + RP)) : 0;
   localparam int unsigned PRP_CNT    = RP - 1 + REOPEN_GAP;
+  // Start a REFRESH this many cycles before the TREFI deadline. One access may take
+  // ~80 cycles in flight, so 256 guarantees the refresh still lands in time: refresh
+  // is never late, and never delayed by an access that is already running.
+  localparam int unsigned REF_MARGIN = 256;
 
   // req_addr = {bank_group, bank, row, col, 6 in-burst byte bits}
   localparam int unsigned C_COL = COL_BITS;
@@ -137,7 +141,7 @@ module ddr4_ctrl #(
       case (state)
         // ---------------------------------------------------------------- accept
         S_IDLE: begin
-          if (req_valid && aligned && (ref_timer != 0)) begin
+          if (req_valid && aligned && (ref_timer > REF_MARGIN)) begin
             cur_wr    <= req_write;
             burst     <= req_addr[ADDR_BITS-1:6];
             cur_wdata <= req_wdata;
@@ -150,12 +154,13 @@ module ddr4_ctrl #(
             state  <= S_ACT;
             cnt    <= RCD - 1;
             beat   <= 0;
-          end else if (ref_timer == 0) begin
+          end else if (ref_timer <= REF_MARGIN) begin
             // REFRESH. Every access ends with a PRECHARGE, so all banks are closed here.
             cs_n  <= 1'b0; act_n <= 1'b1; ras_n <= 1'b0; cas_n <= 1'b0; we_n <= 1'b1;
             state     <= S_REF;
             cnt       <= RFC - 1;
-            ref_timer <= TREFI;
+            // ref_timer reloads in the trailing update below (this edge must not race
+            // the decrement: the reload wins when a refresh starts this cycle).
           end
         end
 
@@ -237,7 +242,12 @@ module ddr4_ctrl #(
         end
       endcase
 
-      if ((ref_timer > 0) && (state != S_REF)) ref_timer <= ref_timer - 1;
+      // Trailing ref_timer update. A refresh that starts this cycle reloads TREFI;
+      // otherwise count down everywhere except while the REFRESH itself is in flight.
+      if ((state == S_IDLE) && (ref_timer <= REF_MARGIN))
+        ref_timer <= TREFI;
+      else if ((ref_timer > 0) && (state != S_REF))
+        ref_timer <= ref_timer - 1;
     end
   end
 

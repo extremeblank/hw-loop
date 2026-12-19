@@ -7,8 +7,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-VIEW = ["read_file", "list_dir", "find_files", "grep", "run_gates", "journal_read", "update_notes"]
+VIEW = ["read_file", "list_dir", "find_files", "grep", "run_gates", "journal_read",
+        "update_notes", "write_doc"]
 MAKE = VIEW + ["write_file", "edit_file", "make_dir", "move_path", "delete_path", "run_shell"]
+# Only the fan-out roles may spawn sub-agents, and only one level deep.
+SPAWN = ("scout", "architect", "verifier")
 
 COMMON_RULES = """GROUND RULES (non-negotiable):
 - You work inside ONE repository. Use the tools; do not describe changes, make them.
@@ -45,13 +48,16 @@ ROSTER: dict[str, AgentSpec] = {
             "controller and the golden testbench, and report: which module implements what, "
             "which signals/lines are suspicious, and which gate findings map to which code."
         ),
-        tools=VIEW,
+        tools=VIEW + ["spawn_agents"],
         max_steps=10,
     ),
     "architect": AgentSpec(
         role="architect",
         goal=(
             "Write the COMPLETE architecture for this attempt into PLAN.md with write_plan. "
+            "Also save every plan draft to the per-commit cache with write_doc "
+            "(names plan_01.md, plan_02.md, ...) so the next attempt on the same commit "
+            "starts from your drafts and EDITS them, never replanning from zero. "
             "Read the failing gate findings, the CONTRACT and TESTBENCH RULES in notes.md, and "
             "the current rtl/ code; then produce the whole design the implementer will build "
             "without thinking: exact module, ports, signal names, widths, every constant, the "
@@ -59,7 +65,7 @@ ROSTER: dict[str, AgentSpec] = {
             "order with exact files, signals and expressions. The implementer implements "
             "exactly this and nothing else, so vagueness is a bug."
         ),
-        tools=VIEW + ["write_plan"],
+        tools=VIEW + ["write_plan", "spawn_agents"],
         max_steps=12,
     ),
     "implementer": AgentSpec(
@@ -131,7 +137,7 @@ ROSTER: dict[str, AgentSpec] = {
             "Run the gates and explain each failure as WHEN + WHERE + ROOT CAUSE + FIX for the "
             "next agent. Be specific enough that another agent can fix it without re-searching."
         ),
-        tools=VIEW,
+        tools=VIEW + ["spawn_agents"],
         max_steps=8,
     ),
     "chronicler": AgentSpec(

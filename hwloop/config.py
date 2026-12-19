@@ -59,6 +59,10 @@ SHARED_NOTES_NAME = "notes.md"
 # wiped at each attempt start so the implementer never builds from a stale architecture.
 SHARED_PLAN_NAME = "PLAN.md"
 
+# Per-commit cache folder: scout/architect .md files, keyed by the GitHub commit the
+# attempt started from. A commit that was already scouted spends no tokens re-scouting.
+NOTES_CACHE_NAME = "notes"
+
 # Markers that prove an agent tried to defeat a gate instead of fixing the design.
 WORKAROUND_TOKENS: tuple[str, ...] = (
     "verilator lint_off",
@@ -97,6 +101,11 @@ class Config:
     journal_name: str = "LOOP_JOURNAL.md"
     shared_notes_name: str = SHARED_NOTES_NAME
     shared_plan_name: str = SHARED_PLAN_NAME
+    notes_cache_name: str = NOTES_CACHE_NAME
+    # The GitHub commit the current attempt started from (set by run_attempt).
+    current_upstream: str = ""
+    # How many sub-agents a scout/architect/verifier may spawn per attempt.
+    max_spawned_agents: int = 6
     branch: str = "main"
     remote_name: str = "origin"
     max_attempts: int = 6
@@ -158,6 +167,14 @@ class Config:
         return self.repo_dir / self.shared_plan_name
 
     @property
+    def notes_cache(self) -> Path:
+        """Per-commit cache root (notes/<sha>/ inside the repo)."""
+        return self.repo_dir / self.notes_cache_name
+
+    def notes_cache_for(self, sha: str) -> Path:
+        return self.notes_cache / (sha or "nosha")
+
+    @property
     def build_dir(self) -> Path:
         """Scratch build dir for verilator so agent trees stay clean."""
         return self.scratch_dir / "build"
@@ -189,6 +206,7 @@ def load_config() -> Config:
     cfg.max_cycle_restarts = _env_int("MAX_CYCLE_RESTARTS", cfg.max_cycle_restarts)
     cfg.model_context_tokens = _env_int("MODEL_CONTEXT_TOKENS", cfg.model_context_tokens)
     cfg.compact_trigger_pct = _env_int("COMPACT_TRIGGER_PCT", cfg.compact_trigger_pct)
+    cfg.max_spawned_agents = _env_int("SPAWN_MAX", cfg.max_spawned_agents)
     cfg.context_tokens = _env_int("CONTEXT_TOKENS", cfg.context_tokens)
     cfg.max_compactions = _env_int("MAX_COMPACTIONS", cfg.max_compactions)
     cfg.editor_rounds = _env_int("EDITOR_ROUNDS", cfg.editor_rounds)
@@ -234,6 +252,11 @@ def is_shared_notes(cfg: Config, rel: str) -> bool:
 def is_shared_plan(cfg: Config, rel: str) -> bool:
     """The architect's plan file. Writable, gitignored, wiped each attempt, never a violation."""
     return rel == cfg.shared_plan_name
+
+
+def is_notes_cache(cfg: Config, rel: str) -> bool:
+    """The per-commit scout/architect cache. Writable, gitignored, never a violation."""
+    return rel == cfg.notes_cache_name or rel.startswith(cfg.notes_cache_name + "/")
 
 
 def is_ignored(rel: str) -> bool:

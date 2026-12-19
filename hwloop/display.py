@@ -150,6 +150,8 @@ TOOL_ICONS = {
     "journal_read": ("≡", "journal"),
     "update_notes": ("✍", "notes"),
     "write_plan": ("◈", "plan"),
+    "write_doc": ("◇", "doc"),
+    "spawn_agents": ("✧", "spawn"),
 }
 DEFAULT_ICON = ("·", "call")
 

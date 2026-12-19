@@ -73,9 +73,9 @@ def _save_brief(cfg, role: str, summary: str) -> None:
 
 def run_agent(role: str, cfg, journal, attempt: int, task: str,
               context: str = "", history: list[str] | None = None, notes: str = "",
-              plan: str = "", ui=None) -> AgentOutcome:
+              plan: str = "", spawner=None, ui=None) -> AgentOutcome:
     spec = roster.spec_for(role)
-    kit = ToolKit(cfg, journal, role, attempt, spec.tools)
+    kit = ToolKit(cfg, journal, role, attempt, spec.tools, spawner=spawner)
     system = roster.system_prompt(role, cfg)
     can_write = any(tool in MUTATING_TOOLS for tool in spec.tools)
 

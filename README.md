@@ -102,6 +102,17 @@ Every rule below is enforced by the harness, not requested of the model.
   `editor` gets the exact findings and tries one surgical fix per round before the work is
   rolled back (`EDITOR_ROUNDS`, default 1). A tampered file can never buy a fake pass: the
   locked-file and scope audits re-run before every gate verdict.
+- **Per-commit cache.** Scout and architect write their reports to `notes/<commit-sha>/`
+  (`write_doc`). A commit that was already scouted spends no tokens: the scout step is
+  skipped and its cached map is injected. The architect saves plan drafts there too, so on
+  the same commit it EDITS them (plus the verifier's findings) instead of replanning.
+- **Agent spawning.** Scout, architect and verifier can fan out with `spawn_agents(role,
+  task, count)` — e.g. 20 scouts over slices of the codebase, each writing its own
+  `notes/<sha>/` report. Bounded by `SPAWN_MAX` (default 6); sub-agents cannot spawn.
+- **Real verification.** The golden testbench now runs a seeded 400-access soak with
+  refresh-under-load, plus a data-integrity-across-refresh phase. A controller that only
+  refreshes in idle, drops a request, or loses data across refresh cannot pass — the
+  loop cannot declare victory on a shallow implementation anymore.
 - **The finale.** A `finale` agent runs after the final gate verdict and declares where the
   loop stands: `ENDING POINT REACHED` (with what the design now satisfies) or `NOT THERE
   YET` (with the shortest remaining failures and the single next action), written to
