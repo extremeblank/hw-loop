@@ -278,11 +278,13 @@ def run_attempt(cfg, journal: Chronicle, attempt: int, task: str,
         # verifier's findings in context) and EDITS them, never re-planning from zero.
         if role == "architect":
             plan = _read_cached_docs(cfg, "plan_")
+            scout_map = _read_cached_docs(cfg, "scout_")
         else:
             plan = _read_shared_plan(cfg) if role != "scout" else ""
+            scout_map = ""
         outcome = run_agent(role, cfg, journal, attempt, task, context=context,
                             history=history, notes=_read_shared_notes(cfg),
-                            plan=plan, spawner=spawner, ui=ui)
+                            plan=plan, scout_map=scout_map, spawner=spawner, ui=ui)
         if not outcome.restarted:
             journal.agent(role, "finished", outcome.brief())
         if ui is not None:

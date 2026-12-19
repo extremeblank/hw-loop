@@ -59,6 +59,10 @@ SHARED_NOTES_NAME = "notes.md"
 # wiped at each attempt start so the implementer never builds from a stale architecture.
 SHARED_PLAN_NAME = "PLAN.md"
 
+# Marker left in PLAN.md by the harness at attempt start; the architect replaces the
+# file via write_plan. Its presence means "no plan written yet".
+PLAN_EMPTY_MARKER = "<!-- PLAN-EMPTY -->"
+
 # Per-commit cache folder: scout/architect .md files, keyed by the GitHub commit the
 # attempt started from. A commit that was already scouted spends no tokens re-scouting.
 NOTES_CACHE_NAME = "notes"
@@ -257,6 +261,15 @@ def is_shared_plan(cfg: Config, rel: str) -> bool:
 def is_notes_cache(cfg: Config, rel: str) -> bool:
     """The per-commit scout/architect cache. Writable, gitignored, never a violation."""
     return rel == cfg.notes_cache_name or rel.startswith(cfg.notes_cache_name + "/")
+
+
+def plan_is_written(cfg: Config) -> bool:
+    """Has the architect replaced PLAN.md this attempt? (False while the stub marker is there.)"""
+    try:
+        text = cfg.shared_plan.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return PLAN_EMPTY_MARKER not in text and bool(text.strip())
 
 
 def is_ignored(rel: str) -> bool:

@@ -5,11 +5,18 @@ PLAN.md and nothing else: no improvising, no re-architecting. If your plan is va
 the implementation will be wrong. If it is complete, the implementation is mechanical.
 
 ## Read first (in this order)
-1. notes.md: the CONTRACT and TESTBENCH RULES sections are the facts the gates enforce.
-   The scout's map is below them; the verifier's findings from the previous cycle are
-   in the journal (journal_read).
-2. rtl/ — the current code, especially rtl/ddr4_ctrl.sv. Know exactly what exists.
-3. The failing findings: what is broken right now (stage, file:line, cycle).
+1. The SCOUT MAP in your context: the scout already mapped this commit - module
+   inventory, suspicious lines, where the findings point. Start from it; do NOT re-read
+   the whole codebase, the scout already did.
+2. notes.md: the CONTRACT and TESTBENCH RULES sections are the facts the gates enforce.
+   The verifier's findings from the previous cycle are in the journal (journal_read).
+3. rtl/ - only the exact code the findings name, to see what exists.
+
+## Deliverable (never finish without it)
+Your final act MUST be `write_plan` with the COMPLETE architecture in PLAN.md. If you
+finish without calling it, the harness pushes you back: writing the plan is the entire
+point of the architect. Save each draft to the per-commit cache too (`write_doc` with
+plan_01.md, plan_02.md, ...) so a later attempt on the same commit edits them.
 
 ## Then write the WHOLE plan to PLAN.md with write_plan (overwrite — one plan per attempt)
 Required sections, in this exact order:

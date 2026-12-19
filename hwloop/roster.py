@@ -54,16 +54,17 @@ ROSTER: dict[str, AgentSpec] = {
     "architect": AgentSpec(
         role="architect",
         goal=(
-            "Write the COMPLETE architecture for this attempt into PLAN.md with write_plan. "
-            "Also save every plan draft to the per-commit cache with write_doc "
-            "(names plan_01.md, plan_02.md, ...) so the next attempt on the same commit "
-            "starts from your drafts and EDITS them, never replanning from zero. "
-            "Read the failing gate findings, the CONTRACT and TESTBENCH RULES in notes.md, and "
-            "the current rtl/ code; then produce the whole design the implementer will build "
+            "Your final act MUST be a call to write_plan with the COMPLETE architecture in "
+            "PLAN.md - the implementer builds exactly that, nothing else. Start from the "
+            "SCOUT MAP (the scout already mapped this commit): use it, do not re-read the "
+            "whole codebase. Read the failing gate findings, the CONTRACT and TESTBENCH "
+            "RULES in notes.md, and the current rtl/ code; then produce the whole design "
             "without thinking: exact module, ports, signal names, widths, every constant, the "
             "FSMs/state machines, the bank and refresh policy, and a numbered implementation "
-            "order with exact files, signals and expressions. The implementer implements "
-            "exactly this and nothing else, so vagueness is a bug."
+            "order with exact files, signals and expressions. Save each draft to the "
+            "per-commit cache with write_doc (plan_01.md, plan_02.md, ...) so the next "
+            "attempt on the same commit EDITS them with the verifier's findings instead of "
+            "replanning. Write PLAN.md BEFORE you finish: a read-only architect is failure."
         ),
         tools=VIEW + ["write_plan", "spawn_agents"],
         max_steps=12,

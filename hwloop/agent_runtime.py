@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
+from hwloop import config as cfgmod
 from hwloop import roster
 from hwloop.context_compactor import (
     compact,
@@ -73,7 +74,7 @@ def _save_brief(cfg, role: str, summary: str) -> None:
 
 def run_agent(role: str, cfg, journal, attempt: int, task: str,
               context: str = "", history: list[str] | None = None, notes: str = "",
-              plan: str = "", spawner=None, ui=None) -> AgentOutcome:
+              plan: str = "", scout_map: str = "", spawner=None, ui=None) -> AgentOutcome:
     spec = roster.spec_for(role)
     kit = ToolKit(cfg, journal, role, attempt, spec.tools, spawner=spawner)
     system = roster.system_prompt(role, cfg)
@@ -81,6 +82,9 @@ def run_agent(role: str, cfg, journal, attempt: int, task: str,
 
     def build_messages(compacted_brief: str) -> list[dict]:
         user = f"TASK: {task}\n"
+        if scout_map:
+            user += ("\nSCOUT MAP (the scout already mapped this commit - start from this, "
+                     "do NOT re-read the whole codebase):\n" + scout_map[-5000:] + "\n")
         if plan:
             user += ("\nARCHITECT PLAN (the contract for this attempt - implement exactly "
                      "this, nothing else; the architect rewrote it this attempt):\n"
@@ -151,6 +155,26 @@ def run_agent(role: str, cfg, journal, attempt: int, task: str,
                 })
                 return True
 
+            def nudge_plan() -> bool:
+                """The architect's one deliverable is PLAN.md: if it finishes without
+                writing it, push it. Reading alone is failure for the architect."""
+                nonlocal nudges, steps_budget
+                if role != "architect":
+                    return False
+                if cfgmod.plan_is_written(cfg) or nudges >= 2:
+                    return False
+                nudges += 1
+                steps_budget += 3
+                msgs.append({
+                    "role": "user",
+                    "content": ("You are the architect and you have NOT written the plan yet: "
+                                "PLAN.md is still empty. Reading is failure. Call write_plan "
+                                "right now with the COMPLETE architecture - exact module, ports, "
+                                "signal names, widths, every constant, the FSMs, and the numbered "
+                                "implementation order the implementer will follow literally."),
+                })
+                return True
+
             steps = 0
             while steps < steps_budget:
                 steps += 1
@@ -210,7 +234,7 @@ def run_agent(role: str, cfg, journal, attempt: int, task: str,
                                     "Use a tool now or state the blocker."),
                     })
                     if steps >= steps_budget - 1:
-                        if nudge_to_write():
+                        if nudge_to_write() or nudge_plan():
                             continue
                         break
                     continue
@@ -252,7 +276,7 @@ def run_agent(role: str, cfg, journal, attempt: int, task: str,
 
                 # A role with write tools that finished without changing a design file has
                 # not done its job: push it (bounded) instead of accepting the result.
-                if nudge_to_write():
+                if nudge_to_write() or nudge_plan():
                     continue
 
             return report, steps, None
